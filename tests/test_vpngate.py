@@ -468,7 +468,7 @@ def test_enforce_min_success_ratio_rejects_low_quality_run():
 
 
 def test_config_rejects_min_success_ratio_above_one(monkeypatch):
-    monkeypatch.setenv("CHECK_WORKER", "worker.example.com")
+    monkeypatch.setenv("CHECK_WORKER", "gate-checker.workers.dev")
     monkeypatch.setenv("MIN_SUCCESS_RATIO", "1.01")
     with pytest.raises(ConfigError, match="MIN_SUCCESS_RATIO"):
         vpngate.Config.load()
