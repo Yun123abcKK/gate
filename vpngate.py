@@ -1160,7 +1160,7 @@ def summarize_failure_reasons(results: list[dict[str, Any]]) -> dict[str, int]:
                 reason = "worker_error"
         elif "handshake" in lowered:
             reason = "handshake_failure"
-        elif "timeout" in lowered:
+        elif "timeout" in lowered or "timed out" in lowered:
             reason = "timeout"
         elif error:
             reason = error[:80]
