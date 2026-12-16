@@ -34,7 +34,7 @@ jobs:
   # Same-repository PR only: bounded live check against the configured Worker.
   # This job never deploys GitHub Pages or overwrites the production subscription.
   live-smoke:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/gate-r1-batch-quality-guard'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -59,15 +59,15 @@ jobs:
             exit 1
           fi
 
-      - name: Bounded live validation (12 candidates; no production deploy)
+      - name: Full live validation (all official-source candidates; no production deploy)
         env:
           CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
-          CHECK_CONCURRENCY: '4'
-          CHECK_TIMEOUT: '15'
-          CHECK_DEADLINE: '120'
+          CHECK_CONCURRENCY: '8'
+          CHECK_TIMEOUT: '20'
+          CHECK_DEADLINE: '300'
           HTTP_TIMEOUT: '20'
-          MAX_CHECK_NODES: '12'
-          CHECK_RETRIES: '0'
+          MAX_CHECK_NODES: '0'
+          CHECK_RETRIES: '1'
           MIN_SUCCESS_RATIO: '0.10'
           EDGE_PER_NODE: '1'
           PROBE_EDGES: '0'

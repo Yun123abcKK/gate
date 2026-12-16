@@ -1141,6 +1141,35 @@ def sanitize_remark(text: str) -> str:
     return re.sub(r"[#$\r\n]", "", text).strip() or "节点"
 
 
+def summarize_failure_reasons(results: list[dict[str, Any]]) -> dict[str, int]:
+    """Return stable, low-cardinality failure buckets for run diagnostics."""
+    counts: dict[str, int] = {}
+    for result in results:
+        if result.get("success"):
+            continue
+        error = str(result.get("error") or "").strip()
+        lowered = error.lower()
+        if result.get("rate_limited"):
+            reason = "HTTP 429"
+        elif result.get("worker_error"):
+            if lowered.startswith("http ") and len(error.split()) >= 2:
+                reason = " ".join(error.split()[:2]).upper()
+            elif ":" in error:
+                reason = error.split(":", 1)[0][:60]
+            else:
+                reason = "worker_error"
+        elif "handshake" in lowered:
+            reason = "handshake_failure"
+        elif "timeout" in lowered:
+            reason = "timeout"
+        elif error:
+            reason = error[:80]
+        else:
+            reason = "unknown"
+        counts[reason] = counts.get(reason, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 def build_outputs(
     results: list[dict[str, Any]],
     raw_count: int,
@@ -1196,6 +1225,7 @@ def build_outputs(
         "success": len(available),
         "success_ratio": round(len(available) / len(results), 4) if results else 0.0,
         "failed": len(results) - len(available),
+        "failure_reasons": summarize_failure_reasons(results),
         "worker_errors": sum(1 for r in results if r.get("worker_error")),
         "worker_requests": worker_requests,
         "timed_out": timed_out,
@@ -1442,6 +1472,9 @@ def main() -> None:
         f"成功率 {ratio:.1%}, 实际消耗 Worker 请求 {worker_requests} 次 "
         f"（占免费日额 {quota_pct:.2f}%）, 用时 {elapsed:.1f}s",
     )
+    failure_reasons = summarize_failure_reasons(results)
+    if failure_reasons:
+        log("FAILURE REASONS", "；".join(f"{reason}: {count}" for reason, count in failure_reasons.items()))
 
     if unique_nodes and not success and len(worker_errors) == len(unique_nodes):
         die("CLOUDFLARE WORKER", "检测 Worker 全部请求异常，本次不发布（保留上一次产物）")

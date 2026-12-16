@@ -456,6 +456,22 @@ def test_build_outputs_groups_by_worker_exit_country_and_preserves_source_countr
     assert node["vpngate_country_code"] == "JP"
 
 
+def test_summarize_failure_reasons_groups_worker_and_node_failures():
+    results = [
+        {"success": False, "rate_limited": True, "worker_error": True, "error": "HTTP 429"},
+        {"success": False, "worker_error": True, "error": "ConnectTimeout: timed out"},
+        {"success": False, "worker_error": False, "error": "sstp handshake timeout"},
+        {"success": False, "worker_error": False, "error": "read timed out"},
+        {"success": True, "error": None},
+    ]
+    assert vpngate.summarize_failure_reasons(results) == {
+        "handshake_failure": 1,
+        "HTTP 429": 1,
+        "ConnectTimeout": 1,
+        "timeout": 1,
+    }
+
+
 def test_enforce_min_success_ratio_allows_observed_run():
     ratio = vpngate.enforce_min_success_ratio(83, 300, 0.10)
     assert ratio == pytest.approx(83 / 300)
