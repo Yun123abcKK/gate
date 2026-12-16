@@ -490,6 +490,16 @@ def test_config_defaults_min_success_ratio_to_ten_percent(monkeypatch):
     assert cfg.min_success_ratio == pytest.approx(0.10)
 
 
+def test_config_defaults_to_measured_low_request_profile(monkeypatch):
+    monkeypatch.setenv("CHECK_WORKER", "gate-checker.workers.dev")
+    for name in ("CHECK_CONCURRENCY", "CHECK_RETRIES", "MAX_CHECK_NODES"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = vpngate.Config.load()
+    assert cfg.concurrency == 4
+    assert cfg.check_retries == 0
+    assert cfg.max_check_nodes == 0
+
+
 def test_config_rejects_min_success_ratio_above_one(monkeypatch):
     monkeypatch.setenv("CHECK_WORKER", "gate-checker.workers.dev")
     monkeypatch.setenv("MIN_SUCCESS_RATIO", "1.01")

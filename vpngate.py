@@ -375,7 +375,7 @@ class Config:
     max_residential_per_country: int
     max_datacenter_per_country: int
     vpngate_extra_mirrors: tuple[str, ...] = DEFAULT_VPNGATE_EXTRA_MIRRORS
-    check_retries: int = 1
+    check_retries: int = 0
     edge_per_node: int = 3
     fast_latency_ms: int = 1500
     edge_probe_timeout: float = 3.5
@@ -413,11 +413,11 @@ class Config:
             vpngate_api=os.environ.get("VPNGATE_API", DEFAULT_VPNGATE_API),
             vpngate_mirror=os.environ.get("VPNGATE_MIRROR", DEFAULT_VPNGATE_MIRROR),
             worker_base=worker_base,
-            concurrency=_env_int("CHECK_CONCURRENCY", 20, minimum=1),
+            concurrency=_env_int("CHECK_CONCURRENCY", 4, minimum=1),
             check_timeout=_env_float("CHECK_TIMEOUT", 25.0, minimum=1.0),
             deadline_s=_env_float("CHECK_DEADLINE", 1200.0, minimum=30.0),
             http_timeout=_env_float("HTTP_TIMEOUT", 60.0, minimum=5.0),
-            max_check_nodes=_env_int("MAX_CHECK_NODES", 150),
+            max_check_nodes=_env_int("MAX_CHECK_NODES", 0),
             public_dir=os.environ.get("PUBLIC_DIR", os.path.join(REPO_DIR, "public")),
             template_html=os.path.join(REPO_DIR, "web", "index.html"),
             edge_hosts=tuple(edge_hosts),
@@ -427,7 +427,7 @@ class Config:
             max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 50),
             max_datacenter_per_country=_env_int("MAX_DATACENTER_PER_COUNTRY", 30),
             vpngate_extra_mirrors=extra_mirrors,
-            check_retries=_env_int("CHECK_RETRIES", 1, minimum=0),
+            check_retries=_env_int("CHECK_RETRIES", 0, minimum=0),
             edge_per_node=_env_int("EDGE_PER_NODE", 3, minimum=1),
             fast_latency_ms=_env_int("FAST_LATENCY_MS", 1500, minimum=0),
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),

@@ -10,7 +10,7 @@
 
 - 只用 VPN Gate 的 TCP 节点（VPN Gate 的 TCP 端口即 SSTP 端口），并发检测
 - **多源合并抓取**：同时拉取 VPN Gate 官方 API 与多个活跃 GitHub 镜像并合并去重，扩大候选节点池；单源失效自动跳过/回退
-- Cloudflare Worker 检测真实出口 IP、ASN、机房/住宅属性、延迟，并支持失败自动重试，降低偶发超时误杀
+- Cloudflare Worker 检测真实出口 IP、ASN、机房/住宅属性、延迟；默认 4 并发且关闭重试，降低上游 429 限流与重复请求
 - **优选入口自动探活与多端口轮换**：内置 443 + 8443 混合 Cloudflare 优选域名池，运行前自动校验 `/cdn-cgi/trace` 剔除失效域名，住宅与低延迟节点自动分配多条入口互为备份
 - 国家/地区按 Worker 实测出口国家归类，并保留 VPN Gate 原始节点国家供核对；住宅/机房分类优先采用 Worker 实测标记
 - 同时产出仪表盘（`index.html`）、结构化数据（`data.json`）、订阅文件（`nodes.txt`）
@@ -25,7 +25,7 @@ GitHub Actions (手动或 cron)
         ├─ 并发/多源合并抓取 VPN Gate API + 活跃 GitHub 镜像
         ├─ 解析 OpenVPN 配置 → 只保留 proto tcp → 得到 SSTP 候选
         ├─ (host, port) + (ip, port) 双重去重 + 按 Ping/Score 预排序
-        ├─ 并发请求 Cloudflare Worker: /check?sstp=vpn:vpn@host:port（支持失败重试）
+        ├─ 并发请求 Cloudflare Worker: /check?sstp=vpn:vpn@host:port（默认 4 并发、不重试；可按需手动开启）
         ├─ 合并静态多端口优选域名 + 优选 API 端点 → Cloudflare 探活 + 443/8443 交替
         └─ 生成 public/{data.json,index.html,nodes.txt}（住宅/低延迟分配多条备份入口）
                     │
@@ -69,15 +69,15 @@ on:
 | :--- | :--- | :--- |
 | `CHECK_WORKER` | 无（必需） | 检测地址前缀，必须以 `sstp=vpn:vpn@` 结尾。工作流由 Secret `DOMAIN` 拼出 |
 | `DOMAIN` | 无 | 仅工作流使用；Secret 形式，值为 Worker 的 host |
-| `CHECK_CONCURRENCY` | `24` | 并发检测数，建议 16–32 |
-| `CHECK_TIMEOUT` | `30` | 单节点检测超时（秒）。检测 Worker 通常十余秒内返回，不建议设太大 |
-| `CHECK_RETRIES` | `1` | 单节点检测失败后的重试次数，`0` 表示不重试 |
+| `CHECK_CONCURRENCY` | `4` | 并发检测数；全量实测 4 并发成功率更高 |
+| `CHECK_TIMEOUT` | `25` | 单节点检测超时（秒）。检测 Worker 通常十余秒内返回，不建议设太大 |
+| `CHECK_RETRIES` | `0` | 单节点检测失败后的重试次数，`0` 表示不重试 |
 | `CHECK_DEADLINE` | `1200` | 整轮检测的总截止时间（秒），超时未完成的节点按失败处理 |
 | `MAX_CHECK_NODES` | `0` | 最多检测多少个节点，`0` 表示全部；按 Ping 从低到高取 |
 | `MIN_SUCCESS_RATIO` | `0.10` | 成功率低于该比例时拒绝发布（0–1）；默认低于 10% 拒绝发布，`0` 表示不启用 |
 | `MAX_RESIDENTIAL_PER_COUNTRY` | `50` | 每个国家/地区写入 nodes.txt 的住宅节点上限 |
 | `MAX_DATACENTER_PER_COUNTRY` | `30` | 每个国家/地区写入 nodes.txt 的机房/未知节点上限 |
-| `EDGE_PER_NODE` | `2` | 住宅和低延迟节点分配的优选入口备份数（`1` 表示不复制多线） |
+| `EDGE_PER_NODE` | `3` | 住宅和低延迟节点分配的优选入口备份数（`1` 表示不复制多线） |
 | `FAST_LATENCY_MS` | `1500` | 判定低延迟节点的阈值（毫秒），低于等于该值也会分配多入口备份 |
 | `PROBE_EDGES` | `1` | 是否对优选入口执行 Cloudflare `/cdn-cgi/trace` 探活过滤（`0` 关闭） |
 | `EDGE_PROBE_TIMEOUT` | `3.5` | 单个优选入口探活超时（秒） |
@@ -116,7 +116,7 @@ on:
   "duration_s": 68.2,
   "stats": {
     "raw_nodes": 95, "sstp_nodes": 87, "checked": 87,
-    "success": 31, "failed": 56, "success_ratio": 0.3563, "worker_errors": 0,
+    "success": 31, "failed": 56, "success_ratio": 0.3563, "failure_reasons": {"handshake_failure": 56}, "worker_errors": 0,
     "timed_out": 0, "countries": 12,
     "residential_est": 18, "datacenter_est": 13, "unknown_est": 0
   },
