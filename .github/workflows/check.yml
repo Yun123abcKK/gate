@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       max_nodes:
-        description: '最多检测多少个节点（默认 150 保护 CF 免费额度，0 = 全部）'
+        description: '最多检测多少个节点（默认 0 = 全部；按 Ping 从低到高检测）'
         required: false
         default: '0'
       concurrency:
@@ -65,7 +65,7 @@ jobs:
           MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '0' }}
           CHECK_RETRIES: '1'
           EDGE_PER_NODE: '3'
-          MIN_SUCCESS_RATIO: '0'
+          MIN_SUCCESS_RATIO: '0.10'
         run: python vpngate.py
 
       - name: Ensure GitHub Pages is enabled

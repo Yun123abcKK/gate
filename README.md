@@ -12,7 +12,7 @@
 - **多源合并抓取**：同时拉取 VPN Gate 官方 API 与多个活跃 GitHub 镜像并合并去重，扩大候选节点池；单源失效自动跳过/回退
 - Cloudflare Worker 检测真实出口 IP、ASN、机房/住宅属性、延迟，并支持失败自动重试，降低偶发超时误杀
 - **优选入口自动探活与多端口轮换**：内置 443 + 8443 混合 Cloudflare 优选域名池，运行前自动校验 `/cdn-cgi/trace` 剔除失效域名，住宅与低延迟节点自动分配多条入口互为备份
-- 检测结果自动按国家/地区归类，住宅出口优先
+- 国家/地区按 Worker 实测出口国家归类，并保留 VPN Gate 原始节点国家供核对；住宅/机房分类优先采用 Worker 实测标记
 - 同时产出仪表盘（`index.html`）、结构化数据（`data.json`）、订阅文件（`nodes.txt`）
 - 源站全部失败或检测整体失败时**拒绝发布**，不会用空结果覆盖你上一份订阅
 - 所有配置走环境变量 / GitHub Secret，不写死域名
@@ -74,7 +74,7 @@ on:
 | `CHECK_RETRIES` | `1` | 单节点检测失败后的重试次数，`0` 表示不重试 |
 | `CHECK_DEADLINE` | `1200` | 整轮检测的总截止时间（秒），超时未完成的节点按失败处理 |
 | `MAX_CHECK_NODES` | `0` | 最多检测多少个节点，`0` 表示全部；按 Ping 从低到高取 |
-| `MIN_SUCCESS_RATIO` | `0` | 成功率低于该比例时拒绝发布（0–1），`0` 表示不启用 |
+| `MIN_SUCCESS_RATIO` | `0.10` | 成功率低于该比例时拒绝发布（0–1）；默认低于 10% 拒绝发布，`0` 表示不启用 |
 | `MAX_RESIDENTIAL_PER_COUNTRY` | `50` | 每个国家/地区写入 nodes.txt 的住宅节点上限 |
 | `MAX_DATACENTER_PER_COUNTRY` | `30` | 每个国家/地区写入 nodes.txt 的机房/未知节点上限 |
 | `EDGE_PER_NODE` | `2` | 住宅和低延迟节点分配的优选入口备份数（`1` 表示不复制多线） |
@@ -116,7 +116,7 @@ on:
   "duration_s": 68.2,
   "stats": {
     "raw_nodes": 95, "sstp_nodes": 87, "checked": 87,
-    "success": 31, "failed": 56, "worker_errors": 0,
+    "success": 31, "failed": 56, "success_ratio": 0.3563, "worker_errors": 0,
     "timed_out": 0, "countries": 12,
     "residential_est": 18, "datacenter_est": 13, "unknown_est": 0
   },
@@ -128,6 +128,7 @@ on:
         {
           "host": "public-vpn-153.opengw.net", "port": 443,
           "ip": "219.100.37.153", "country": "Japan", "country_code": "JP",
+          "vpngate_country": "Japan", "vpngate_country_code": "JP",
           "ping": 45, "score": 123456,
           "protocol": "sstp", "link": "sstp://vpn:vpn@public-vpn-153.opengw.net:443",
           "status": "success", "success": true,
