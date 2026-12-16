@@ -30,3 +30,57 @@ jobs:
 
       - name: Unit tests
         run: pytest
+
+
+  # One-off comparison run for upstream 429 rate limiting; no production deployment.
+  live-smoke:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/gate-r1-batch-quality-guard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate Worker secret
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+        run: |
+          if [ -z "${DOMAIN}" ]; then
+            echo "::error::未配置 DOMAIN Secret，无法执行真实 Worker 验收"
+            exit 1
+          fi
+
+      - name: Full live comparison (81 candidates; concurrency 4; no production deploy)
+        env:
+          CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
+          CHECK_CONCURRENCY: '4'
+          CHECK_TIMEOUT: '20'
+          CHECK_DEADLINE: '300'
+          HTTP_TIMEOUT: '20'
+          MAX_CHECK_NODES: '0'
+          CHECK_RETRIES: '0'
+          MIN_SUCCESS_RATIO: '0.10'
+          EDGE_PER_NODE: '1'
+          PROBE_EDGES: '0'
+          MERGE_MIRROR: '0'
+          OPTIMAL_API: ''
+          PUBLIC_DIR: public-smoke
+        run: python vpngate.py
+
+      - name: Upload non-production comparison output
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: gate-r1-concurrency4-smoke
+          path: public-smoke/
+          if-no-files-found: ignore
+          retention-days: 3
