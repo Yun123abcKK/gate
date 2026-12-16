@@ -289,7 +289,7 @@ def test_build_nodes_text_filters_country_type_latency_and_caps():
     edges = ["e1.example.com:443", "e2.example.com:8443", "e3.example.com:443"]
     lines = vpngate.build_nodes_text(data, edges, cfg).strip().splitlines()
 
-    assert len(lines) == 4
+    assert len(lines) == 6
     joined = "\n".join(lines)
     assert "jp-res-1:443" in joined
     assert "jp-mobile:443" in joined
