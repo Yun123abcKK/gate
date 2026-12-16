@@ -467,11 +467,47 @@ def test_enforce_min_success_ratio_rejects_low_quality_run():
     assert excinfo.value.code == 2
 
 
+def test_config_defaults_min_success_ratio_to_ten_percent(monkeypatch):
+    monkeypatch.setenv("CHECK_WORKER", "gate-checker.workers.dev")
+    monkeypatch.delenv("MIN_SUCCESS_RATIO", raising=False)
+    cfg = vpngate.Config.load()
+    assert cfg.min_success_ratio == pytest.approx(0.10)
+
+
 def test_config_rejects_min_success_ratio_above_one(monkeypatch):
     monkeypatch.setenv("CHECK_WORKER", "gate-checker.workers.dev")
     monkeypatch.setenv("MIN_SUCCESS_RATIO", "1.01")
     with pytest.raises(ConfigError, match="MIN_SUCCESS_RATIO"):
         vpngate.Config.load()
+
+
+def test_build_outputs_ignores_invalid_worker_exit_country_code():
+    results = [
+        {
+            "host": "vpn.opengw.net",
+            "port": 443,
+            "success": True,
+            "country": "Japan",
+            "country_code": "JP",
+            "residential": "residential",
+            "latency_ms": 80,
+            "worker_error": False,
+            "exit": {"country": "Unknown", "country_code": "JPN"},
+        }
+    ]
+    data = vpngate.build_outputs(
+        results=results,
+        raw_count=1,
+        sstp_count=1,
+        source="vpngate.net/api/iphone",
+        worker_host="worker.example.com",
+        duration_s=1.0,
+        timed_out=0,
+    )
+    assert list(data["countries"]) == ["JP"]
+    node = data["countries"]["JP"]["nodes"][0]
+    assert node["country"] == "Japan"
+    assert "vpngate_country" not in node
 
 
 def test_atomic_write_text(tmp_path):
