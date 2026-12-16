@@ -10,9 +10,10 @@
 
 - 只用 VPN Gate 的 TCP 节点（VPN Gate 的 TCP 端口即 SSTP 端口），并发检测
 - **多源合并抓取**：同时拉取 VPN Gate 官方 API 与多个活跃 GitHub 镜像并合并去重，扩大候选节点池；单源失效自动跳过/回退
-- Cloudflare Worker 检测真实出口 IP、ASN、机房/住宅属性、延迟，并支持失败自动重试，降低偶发超时误杀
-- **优选入口自动探活与多端口轮换**：内置 443 + 8443 混合 Cloudflare 优选域名池，运行前自动校验 `/cdn-cgi/trace` 剔除失效域名，住宅与低延迟节点自动分配多条入口互为备份
-- 检测结果自动按国家/地区归类，住宅出口优先
+- Cloudflare Worker 检测真实出口 IP、ASN、机房/住宅/移动属性、延迟，并支持失败自动重试，降低偶发超时误杀
+- **订阅白名单过滤**：仅导出香港、日本、新加坡、美国的住宅与移动节点，机房和未知类型不进入客户端订阅
+- **优选入口自动探活与双线路备份**：内置 443 + 8443 混合 Cloudflare 优选域名池，运行前自动校验 `/cdn-cgi/trace` 剔除失效域名，每个入选出口分配两条不同反代域名
+- 检测结果自动按国家/地区归类，住宅优先、移动补充
 - 同时产出仪表盘（`index.html`）、结构化数据（`data.json`）、订阅文件（`nodes.txt`）
 - 源站全部失败或检测整体失败时**拒绝发布**，不会用空结果覆盖你上一份订阅
 - 所有配置走环境变量 / GitHub Secret，不写死域名
@@ -75,10 +76,12 @@ on:
 | `CHECK_DEADLINE` | `1200` | 整轮检测的总截止时间（秒），超时未完成的节点按失败处理 |
 | `MAX_CHECK_NODES` | `0` | 最多检测多少个节点，`0` 表示全部；按 Ping 从低到高取 |
 | `MIN_SUCCESS_RATIO` | `0` | 成功率低于该比例时拒绝发布（0–1），`0` 表示不启用 |
-| `MAX_RESIDENTIAL_PER_COUNTRY` | `50` | 每个国家/地区写入 nodes.txt 的住宅节点上限 |
-| `MAX_DATACENTER_PER_COUNTRY` | `30` | 每个国家/地区写入 nodes.txt 的机房/未知节点上限 |
-| `EDGE_PER_NODE` | `2` | 住宅和低延迟节点分配的优选入口备份数（`1` 表示不复制多线） |
-| `FAST_LATENCY_MS` | `1500` | 判定低延迟节点的阈值（毫秒），低于等于该值也会分配多入口备份 |
+| `ALLOWED_COUNTRIES` | `HK,JP,SG,US` | 订阅导出国家白名单；空值表示不按国家过滤 |
+| `ALLOWED_NETWORK_TYPES` | `residential,mobile` | 订阅允许的网络类型；机房和未知类型默认排除 |
+| `MAX_RESIDENTIAL_PER_COUNTRY` | `8` | 每个国家/地区最多导出 8 个住宅节点 |
+| `MAX_MOBILE_PER_COUNTRY` | `4` | 每个国家/地区最多导出 4 个移动节点 |
+| `MAX_EXPORT_LATENCY_MS` | `1500` | 导出节点的延迟上限（毫秒）；`0` 表示不按延迟过滤 |
+| `EDGE_PER_NODE` | `2` | 每个入选节点分配的不同反代域名数；不足两条独立域名时拒绝发布 |
 | `PROBE_EDGES` | `1` | 是否对优选入口执行 Cloudflare `/cdn-cgi/trace` 探活过滤（`0` 关闭） |
 | `EDGE_PROBE_TIMEOUT` | `3.5` | 单个优选入口探活超时（秒） |
 | `EDGE_HOSTS` / `HOSTS_ENTRY` | 内置 443+8443 池 | 自定义优选域名池，逗号分隔，可带端口，如 `a.com:443,b.com:8443` |
@@ -100,8 +103,9 @@ on:
 ```
 
 - 备注中的 `#`、`$` 会被剔除，避免破坏行格式
-- 每个国家/地区有数量上限（见上表），避免订阅过大
-- 住宅出口与低延迟节点默认轮换分配 2 个不同优选入口（例如 443 与 8443 交替，后缀 `-线1` / `-线2`）互为备份；如需单出口只保留 1 条，可设置 `EDGE_PER_NODE=1`
+- 仅导出白名单国家的住宅与移动节点；机房、未知类型、超出延迟上限或无有效延迟的节点不进入客户端订阅
+- 每个国家/地区按住宅和移动分别设置数量上限
+- 每个入选出口必须分配 2 个不同反代域名（例如 443 与 8443），不使用同一域名的不同端口冒充双线路；活跃反代不足时拒绝覆盖上一版订阅
 
 ### `data.json`（schema_version = 1）
 
@@ -118,12 +122,12 @@ on:
     "raw_nodes": 95, "sstp_nodes": 87, "checked": 87,
     "success": 31, "failed": 56, "worker_errors": 0,
     "timed_out": 0, "countries": 12,
-    "residential_est": 18, "datacenter_est": 13, "unknown_est": 0
+    "residential_est": 18, "mobile_est": 4, "datacenter_est": 13, "unknown_est": 0
   },
   "countries": {
     "JP": {
       "code": "JP", "name": "Japan", "count": 1,
-      "residential": 1, "datacenter": 0, "unknown": 0,
+      "residential": 1, "mobile": 0, "datacenter": 0, "unknown": 0,
       "nodes": [
         {
           "host": "public-vpn-153.opengw.net", "port": 443,
@@ -132,9 +136,9 @@ on:
           "protocol": "sstp", "link": "sstp://vpn:vpn@public-vpn-153.opengw.net:443",
           "status": "success", "success": true,
           "latency_ms": 120, "colo": "NRT",
-          "residential": "residential",
+          "residential": "residential", "network_type": "residential",
           "exit": {"ip": "198.51.100.7", "country": "Japan", "country_code": "JP",
-                   "city": "Tokyo", "asn": 1234, "org": "NTT EAST", "is_datacenter": false}
+                   "city": "Tokyo", "asn": 1234, "org": "NTT EAST", "is_datacenter": false, "is_mobile": false}
         }
       ]
     }

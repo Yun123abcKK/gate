@@ -129,9 +129,19 @@ DATA_CENTER_ORG_KEYWORDS = [
     "HURRICANE", "TENCENT", "ALIBABA", "ALIYUN", "LEASEWEB",
 ]
 
+MOBILE_ORG_KEYWORDS = [
+    "NTT DOCOMO", "DOCOMO", "KDDI", "SOFTBANK", "RAKUTEN MOBILE",
+    "SINGTEL MOBILE", "STARHUB MOBILE", "M1 LIMITED", "CHINA MOBILE",
+    "CHINA UNICOM", "CHINA TELECOM", "T-MOBILE", "VERIZON WIRELESS",
+    "AT&T MOBILITY", "ATT MOBILITY", "ROGERS WIRELESS", "BELL MOBILITY",
+    "TELUS MOBILITY", "VODAFONE MOBILE", "ORANGE MOBILE", "TELEFONICA MOVILES",
+    "O2 UK", "EE LIMITED", "THREE UK", "HUTCHISON 3G", "SPRINT",
+    "CRICKET WIRELESS", "METROPCS", "US CELLULAR", "JIO", "AIRTEL",
+]
+
 RESIDENTIAL_ORG_KEYWORDS = [
-    "NTT EAST", "NTT WEST", "NTT COMMUNICATIONS", "NTT BROADBAND", "KDDI", "DOCOMO",
-    "SOFTBANK", "AU COMMUNICATIONS", "J:COM", "JCOM", "OCN", "BIGLOBE",
+    "NTT EAST", "NTT WEST", "NTT COMMUNICATIONS", "NTT BROADBAND",
+    "AU COMMUNICATIONS", "J:COM", "JCOM", "OCN", "BIGLOBE",
     "IIJ", "SEIKO", "CLEVER-NET", "AT&T", "COMCAST", "XFINITY", "VERIZON",
     "TELUS", "ROGERS", "BELL CANADA", "VODAFONE", "ORANGE", "DEUTSCHE TELEKOM",
     "BREEZE", "TIM S.P.A", "LIBERO", "FASTWEB", "FREE FRANCE", "BT OPEN",
@@ -376,11 +386,15 @@ class Config:
     max_datacenter_per_country: int
     vpngate_extra_mirrors: tuple[str, ...] = DEFAULT_VPNGATE_EXTRA_MIRRORS
     check_retries: int = 1
-    edge_per_node: int = 3
+    edge_per_node: int = 2
     fast_latency_ms: int = 1500
     edge_probe_timeout: float = 3.5
     probe_edges: bool = True
     merge_mirror: bool = True
+    allowed_countries: tuple[str, ...] = ("HK", "JP", "SG", "US")
+    allowed_network_types: tuple[str, ...] = ("residential", "mobile")
+    max_mobile_per_country: int = 4
+    max_export_latency_ms: int = 1500
 
     @classmethod
     def load(cls) -> "Config":
@@ -420,15 +434,27 @@ class Config:
             optimal_api=os.environ.get("OPTIMAL_API", DEFAULT_OPTIMAL_API),
             nodes_url=derive_nodes_url(),
             min_success_ratio=_env_float("MIN_SUCCESS_RATIO", 0.0, minimum=0.0),
-            max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 50),
+            max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 8),
             max_datacenter_per_country=_env_int("MAX_DATACENTER_PER_COUNTRY", 30),
             vpngate_extra_mirrors=extra_mirrors,
             check_retries=_env_int("CHECK_RETRIES", 1, minimum=0),
-            edge_per_node=_env_int("EDGE_PER_NODE", 3, minimum=1),
+            edge_per_node=_env_int("EDGE_PER_NODE", 2, minimum=1),
             fast_latency_ms=_env_int("FAST_LATENCY_MS", 1500, minimum=0),
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
             probe_edges=_env_bool("PROBE_EDGES", True),
             merge_mirror=_env_bool("MERGE_MIRROR", True),
+            allowed_countries=tuple(
+                code.strip().upper()
+                for code in os.environ.get("ALLOWED_COUNTRIES", "HK,JP,SG,US").split(",")
+                if code.strip()
+            ),
+            allowed_network_types=tuple(
+                kind.strip().lower()
+                for kind in os.environ.get("ALLOWED_NETWORK_TYPES", "residential,mobile").split(",")
+                if kind.strip()
+            ),
+            max_mobile_per_country=_env_int("MAX_MOBILE_PER_COUNTRY", 4),
+            max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", 1500, minimum=0),
         )
 
 
@@ -744,12 +770,21 @@ def prioritize(nodes: list[Node]) -> list[Node]:
 # ---------------------------------------------------------------------------
 # 分类（以 Worker 的出口信息为准，缺失时才看 Operator 关键字）
 # ---------------------------------------------------------------------------
-def classify_network(org: str | None, is_datacenter: bool | None) -> str:
+def classify_network(
+    org: str | None,
+    is_datacenter: bool | None,
+    is_mobile: bool | None = None,
+) -> str:
+    """分类优先级：机房标记 > 移动标记/运营商 > 非机房住宅标记 > ASN 关键字。"""
     if is_datacenter is True:
         return "datacenter"
+    if is_mobile is True:
+        return "mobile"
+    upper = (org or "").upper()
+    if upper and any(keyword in upper for keyword in MOBILE_ORG_KEYWORDS):
+        return "mobile"
     if is_datacenter is False:
         return "residential"
-    upper = (org or "").upper()
     if upper:
         if any(keyword in upper for keyword in DATA_CENTER_ORG_KEYWORDS):
             return "datacenter"
@@ -791,6 +826,7 @@ def _check_once(
             "worker_error": False,
             "rate_limited": False,
             "residential": "unknown",
+            "network_type": "unknown",
         }
     )
     url = worker_base + quote(f"{node.host}:{node.port}", safe="")
@@ -826,8 +862,13 @@ def _check_once(
                 "asn": asn.get("asn"),
                 "org": org,
                 "is_datacenter": exit_info.get("is_datacenter"),
+                "is_mobile": exit_info.get("is_mobile"),
             }
-            result["residential"] = classify_network(org, exit_info.get("is_datacenter"))
+            network_type = classify_network(
+                org, exit_info.get("is_datacenter"), exit_info.get("is_mobile")
+            )
+            result["network_type"] = network_type
+            result["residential"] = network_type
         elif success:
             result["residential"] = "unknown"
         return result
@@ -862,6 +903,7 @@ def check_one(
                 "worker_error": True,
                 "rate_limited": True,
                 "residential": "unknown",
+                "network_type": "unknown",
                 "attempts": 0,
             }
         )
@@ -1138,7 +1180,12 @@ def build_outputs(
         code = (node.get("country_code") or "").upper() or "??"
         name = node.get("country") or COUNTRY_ZH.get(code) or code
         group = countries.setdefault(
-            code, {"code": code, "name": name, "count": 0, "residential": 0, "datacenter": 0, "unknown": 0, "nodes": []}
+            code,
+            {
+                "code": code, "name": name, "count": 0,
+                "residential": 0, "mobile": 0, "datacenter": 0, "unknown": 0,
+                "nodes": [],
+            },
         )
         if group["name"] == code and name:
             group["name"] = name
@@ -1146,9 +1193,21 @@ def build_outputs(
 
     for group in countries.values():
         group["count"] = len(group["nodes"])
-        group["residential"] = sum(1 for n in group["nodes"] if n.get("residential") == "residential")
-        group["datacenter"] = sum(1 for n in group["nodes"] if n.get("residential") == "datacenter")
-        group["unknown"] = group["count"] - group["residential"] - group["datacenter"]
+        group["residential"] = sum(
+            1 for n in group["nodes"]
+            if (n.get("network_type") or n.get("residential")) == "residential"
+        )
+        group["mobile"] = sum(
+            1 for n in group["nodes"]
+            if (n.get("network_type") or n.get("residential")) == "mobile"
+        )
+        group["datacenter"] = sum(
+            1 for n in group["nodes"]
+            if (n.get("network_type") or n.get("residential")) == "datacenter"
+        )
+        group["unknown"] = (
+            group["count"] - group["residential"] - group["mobile"] - group["datacenter"]
+        )
         group["nodes"].sort(
             key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0)
         )
@@ -1163,9 +1222,22 @@ def build_outputs(
         "worker_requests": worker_requests,
         "timed_out": timed_out,
         "countries": len(countries),
-        "residential_est": sum(1 for n in available if n.get("residential") == "residential"),
-        "datacenter_est": sum(1 for n in available if n.get("residential") == "datacenter"),
-        "unknown_est": sum(1 for n in available if n.get("residential") == "unknown"),
+        "residential_est": sum(
+            1 for n in available
+            if (n.get("network_type") or n.get("residential")) == "residential"
+        ),
+        "mobile_est": sum(
+            1 for n in available
+            if (n.get("network_type") or n.get("residential")) == "mobile"
+        ),
+        "datacenter_est": sum(
+            1 for n in available
+            if (n.get("network_type") or n.get("residential")) == "datacenter"
+        ),
+        "unknown_est": sum(
+            1 for n in available
+            if (n.get("network_type") or n.get("residential") or "unknown") == "unknown"
+        ),
         "edge_total": edge_total,
         "edge_alive": edge_alive,
     }
@@ -1181,9 +1253,28 @@ def build_outputs(
 
 
 def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -> str:
-    """生成订阅清单；住宅与低延迟出口分配多条不同主机的活跃优选入口互为备份。"""
+    """只导出白名单国家的住宅/移动节点，并为每个节点分配两条独立反代域名。"""
     if not edge_hosts:
         raise ConfigError("优选入口池为空，无法生成 nodes.txt")
+
+    # 同一主机的不同端口不算两条独立反代，避免伪冗余。
+    unique_edge_hosts: list[str] = []
+    seen_edge_hostnames: set[str] = set()
+    for entry in edge_hosts:
+        host, _ = split_host_port(entry, 443)
+        host_key = host.lower()
+        if host_key not in seen_edge_hostnames:
+            seen_edge_hostnames.add(host_key)
+            unique_edge_hosts.append(entry)
+
+    copies = max(1, cfg.edge_per_node)
+    if len(unique_edge_hosts) < copies:
+        raise ConfigError(
+            f"每个节点需要 {copies} 条不同反代域名，但当前仅有 {len(unique_edge_hosts)} 条活跃域名"
+        )
+
+    allowed_countries = {code.upper() for code in cfg.allowed_countries}
+    allowed_types = set(cfg.allowed_network_types)
     lines: list[str] = []
     seen_links: set[str] = set()
     index = 0
@@ -1191,67 +1282,77 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
         data["countries"].items(),
         key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
     )
+
+    type_order = {"residential": 0, "mobile": 1, "datacenter": 2, "unknown": 3}
+    type_labels = {
+        "residential": "住宅",
+        "mobile": "移动",
+        "datacenter": "机房",
+        "unknown": "未知",
+    }
+    limits = {
+        "residential": cfg.max_residential_per_country,
+        "mobile": cfg.max_mobile_per_country,
+    }
+
     for code, group in ordered:
-        name = COUNTRY_ZH.get(code) or group.get("name") or code
+        country_code = str(group.get("code") or code).upper()
+        if allowed_countries and country_code not in allowed_countries:
+            continue
+        name = COUNTRY_ZH.get(country_code) or group.get("name") or country_code
         nodes = sorted(
             group["nodes"],
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0),
+            key=lambda n: (
+                type_order.get(n.get("network_type") or n.get("residential") or "unknown", 3),
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+                n.get("host") or "",
+            ),
         )
-        residential = [n for n in nodes if n.get("residential") == "residential"]
-        others = [n for n in nodes if n.get("residential") != "residential"]
-        res_picked = (
-            residential
-            if cfg.max_residential_per_country == 0
-            else residential[: cfg.max_residential_per_country]
-        )
-        other_picked = (
-            others
-            if cfg.max_datacenter_per_country == 0
-            else others[: cfg.max_datacenter_per_country]
-        )
-        chosen = res_picked + other_picked
-        counters = {"residential": 0, "datacenter": 0, "unknown": 0}
-        for node in chosen:
+
+        by_type: dict[str, list[dict[str, Any]]] = {"residential": [], "mobile": []}
+        for node in nodes:
+            kind = node.get("network_type") or node.get("residential") or "unknown"
+            if kind not in allowed_types or kind not in by_type:
+                continue
+            try:
+                latency = float(node.get("latency_ms"))
+            except (TypeError, ValueError):
+                continue
+            if cfg.max_export_latency_ms > 0 and latency > cfg.max_export_latency_ms:
+                continue
+            by_type[kind].append(node)
+
+        chosen: list[tuple[str, dict[str, Any]]] = []
+        for kind in ("residential", "mobile"):
+            if kind not in allowed_types:
+                continue
+            cap = limits[kind]
+            picked = by_type[kind] if cap == 0 else by_type[kind][:cap]
+            chosen.extend((kind, node) for node in picked)
+
+        counters = {"residential": 0, "mobile": 0}
+        for kind_key, node in chosen:
             link = f"sstp://vpn:vpn@{node['host']}:{node['port']}"
             if link in seen_links:
                 continue
             seen_links.add(link)
-            kind_key = node.get("residential") if node.get("residential") in counters else "unknown"
             counters[kind_key] += 1
-            kind = {"residential": "住宅", "datacenter": "机房", "unknown": "未知"}[kind_key]
+            remark_base = sanitize_remark(
+                f"{name}-{type_labels[kind_key]}-{counters[kind_key]:02d}"
+            )
 
-            latency = node.get("latency_ms")
-            is_fast = latency is not None and latency <= cfg.fast_latency_ms
-            copies = cfg.edge_per_node if (kind_key == "residential" or is_fast) else 1
-            copies = max(1, min(copies, len(edge_hosts)))
-
-            # 优先为同一节点挑选不同优选域名，避免 443/8443 重复绑定到同一个域名上
-            used_hosts: set[str] = set()
             picked_entries: list[str] = []
-            scanned = 0
-            while len(picked_entries) < copies and scanned < len(edge_hosts):
-                candidate = edge_hosts[index % len(edge_hosts)]
+            for _ in range(copies):
+                picked_entries.append(unique_edge_hosts[index % len(unique_edge_hosts)])
                 index += 1
-                scanned += 1
-                cand_host, _ = split_host_port(candidate, 443)
-                if cand_host not in used_hosts:
-                    used_hosts.add(cand_host)
-                    picked_entries.append(candidate)
-
-            fallback_scanned = 0
-            while len(picked_entries) < copies and fallback_scanned < len(edge_hosts):
-                candidate = edge_hosts[index % len(edge_hosts)]
-                index += 1
-                fallback_scanned += 1
-                if candidate not in picked_entries:
-                    picked_entries.append(candidate)
 
             for line_idx, entry in enumerate(picked_entries, start=1):
                 suffix = f"-线{line_idx}" if len(picked_entries) > 1 else ""
-                remark = sanitize_remark(f"{name}-{kind}-{counters[kind_key]:02d}{suffix}")
-                lines.append(f"{entry}#{remark}${link}")
-    return "\n".join(lines) + ("\n" if lines else "")
+                remark = sanitize_remark(f"{remark_base}{suffix}")
+                lines.append("{}#{}$".format(entry, remark) + link)
 
+    return "\n".join(lines) + ("\n" if lines else "")
 
 def atomic_write_text(path: str, text: str) -> None:
     directory = os.path.dirname(os.path.abspath(path))
@@ -1271,6 +1372,8 @@ def write_outputs(
     nodes_path = os.path.join(cfg.public_dir, "nodes.txt")
 
     nodes_text = build_nodes_text(data, edge_hosts, cfg)
+    if not nodes_text.strip():
+        raise ConfigError("国家/网络类型/延迟筛选后没有合格节点，拒绝覆盖上一版订阅")
     data["stats"]["exported_nodes"] = len([line for line in nodes_text.splitlines() if line.strip()])
 
     atomic_write_text(data_path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
@@ -1307,7 +1410,7 @@ def write_step_summary(data: dict[str, Any], nodes_count: int, cfg: Config) -> N
         f"| 失败 | {stats['failed']}（Worker 异常 {stats['worker_errors']}）|\n",
         f"| Worker 请求消耗 | {worker_reqs}（占免费日额 {quota_pct:.2f}%）|\n",
         f"| 国家/地区 | {stats['countries']} |\n",
-        f"| 住宅 / 机房 / 未知 | {stats['residential_est']} / {stats['datacenter_est']} / {stats['unknown_est']} |\n",
+        f"| 住宅 / 移动 / 机房 / 未知 | {stats['residential_est']} / {stats['mobile_est']} / {stats['datacenter_est']} / {stats['unknown_est']} |\n",
         f"| 活跃优选入口 | {stats.get('edge_alive', 0)} / {stats.get('edge_total', 0)} |\n",
         f"| 订阅输出行数 | {nodes_count} |\n",
         f"| 用时 | {data['duration_s']}s |\n",
