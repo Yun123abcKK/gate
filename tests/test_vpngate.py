@@ -899,6 +899,84 @@ def test_build_exit_diagnostics_reports_thresholds_and_provider_evidence():
     )
 
 
+def test_build_ip_api_targets_deduplicates_only_public_target_country_ips():
+    results = [
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 1300,
+            "exit": {
+                "ip": "8.8.8.8",
+                "country_code": "JP",
+                "company_name": "Example ISP",
+                "asn_org": "Example ASN",
+                "is_mobile": None,
+                "is_datacenter": False,
+            },
+        },
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 1100,
+            "exit": {
+                "ip": "8.8.8.8",
+                "country_code": "JP",
+                "company_name": "Example ISP",
+                "asn_org": "Example ASN",
+                "is_mobile": None,
+                "is_datacenter": False,
+            },
+        },
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 900,
+            "exit": {"ip": "1.1.1.1", "country_code": "KR"},
+        },
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 800,
+            "exit": {"ip": "192.0.2.1", "country_code": "US"},
+        },
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 700,
+            "exit": {"ip": "9.9.9.9", "country_code": "KR"},
+        },
+        {"success": False, "exit": {"ip": "4.4.4.4", "country_code": "JP"}},
+    ]
+
+    targets = vpngate.build_ip_api_targets(results)
+
+    assert [item["query"] for item in targets] == ["1.1.1.1", "8.8.8.8"]
+    assert targets[1]["sample_latency_ms"] == 1100
+    assert targets[1]["iplocate_network_type"] == "unknown"
+    assert targets[1]["iplocate_country_code"] == "JP"
+
+
+def test_write_ip_api_targets_creates_separate_diagnostic_file(tmp_path):
+    results = [
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 1000,
+            "exit": {"ip": "8.8.8.8", "country_code": "JP"},
+        }
+    ]
+
+    path, count = vpngate.write_ip_api_targets(results, str(tmp_path / "diagnostics"))
+
+    document = __import__("json").loads(
+        (tmp_path / "diagnostics" / "ip-api-targets.json").read_text(encoding="utf-8")
+    )
+    assert count == 1
+    assert path.endswith("ip-api-targets.json")
+    assert document["mode"] == "diagnostic_only"
+    assert document["targets"][0]["query"] == "8.8.8.8"
+
+
 def test_write_exit_diagnostics_creates_json_and_markdown_without_public_files(tmp_path):
     report = vpngate.build_exit_diagnostics([])
     json_path, markdown_path = vpngate.write_exit_diagnostics(
