@@ -65,6 +65,7 @@ jobs:
           MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '0' }}
           CHECK_RETRIES: '0'
           EDGE_PER_NODE: '2'
+          PROBE_EDGES: '1'
           ALLOWED_COUNTRIES: 'HK,JP,SG,US'
           ALLOWED_NETWORK_TYPES: 'residential,mobile'
           MAX_RESIDENTIAL_PER_COUNTRY: '8'
