@@ -81,7 +81,7 @@ on:
 | `MAX_RESIDENTIAL_PER_COUNTRY` | `8` | 每个国家/地区最多导出 8 个住宅节点 |
 | `MAX_MOBILE_PER_COUNTRY` | `4` | 每个国家/地区最多导出 4 个移动节点 |
 | `MAX_DATACENTER_PER_COUNTRY` | `30` | 兼容旧配置；机房节点不再导出 |
-| `MAX_EXPORT_LATENCY_MS` | `1500` | 导出节点的 Worker 实测延迟上限（毫秒）；`0` 表示不按延迟过滤 |
+| `MAX_EXPORT_LATENCY_MS` | `6000` | 导出节点的 Worker 实测延迟上限（毫秒）；按各国住宅优先排序选优，`0` 表示不按延迟过滤 |
 | `EDGE_PER_NODE` | `2` | 每个入选出口分配的不同反代域名数；不足两条独立域名时拒绝发布 |
 | `FAST_LATENCY_MS` | `1500` | 兼容旧配置；当前每个入选节点统一分配 2 条反代，不再按该阈值区分 |
 | `PROBE_EDGES` | `1` | 生产必须保持 `1`；所有反代探活失败或关闭探活时均拒绝发布（仅本地回环测试跳过） |
