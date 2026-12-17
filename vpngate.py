@@ -888,6 +888,9 @@ def _check_once(
         result["error"] = None if success else (
             payload.get("error") or payload.get("message") or "check failed"
         )
+        lookup_warning = payload.get("lookupWarning")
+        if lookup_warning:
+            result["lookup_warning"] = str(lookup_warning)[:500]
 
         exit_info = payload.get("exit") or {}
         if success and exit_info:
@@ -1239,6 +1242,33 @@ def summarize_failure_reasons(results: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
+def summarize_lookup_warnings(results: list[dict[str, Any]]) -> dict[str, int]:
+    """Group non-fatal exit-intelligence warnings without hiding confirmed proxy connectivity."""
+    counts: dict[str, int] = {}
+    for result in results:
+        warning = str(result.get("lookup_warning") or "").strip()
+        if not warning:
+            continue
+        lowered = warning.lower()
+        if "429" in lowered or "rate limit" in lowered or "额度" in warning:
+            reason = "IPLocate 429/quota"
+        elif "未配置" in warning or "not configured" in lowered:
+            reason = "IPLocate API key missing"
+        elif "timeout" in lowered or "超时" in warning:
+            reason = "IPLocate timeout"
+        elif "http " in lowered:
+            match = re.search(r"HTTP\\s+(\\d{3})", warning, re.I)
+            reason = f"IPLocate HTTP {match.group(1)}" if match else "IPLocate HTTP error"
+        elif "网络错误" in warning or "network error" in lowered:
+            reason = "IPLocate network error"
+        elif "无效" in warning or "invalid" in lowered:
+            reason = "IPLocate invalid response"
+        else:
+            reason = "IPLocate other warning"
+        counts[reason] = counts.get(reason, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 def build_outputs(
     results: list[dict[str, Any]],
     raw_count: int,
@@ -1313,6 +1343,8 @@ def build_outputs(
         "failed": len(results) - len(available),
         "failure_reasons": summarize_failure_reasons(results),
         "worker_errors": sum(1 for r in results if r.get("worker_error")),
+        "lookup_warning_count": sum(1 for r in results if r.get("lookup_warning")),
+        "lookup_warning_reasons": summarize_lookup_warnings(results),
         "worker_requests": worker_requests,
         "timed_out": timed_out,
         "countries": len(countries),
@@ -1601,6 +1633,11 @@ def main() -> None:
     failure_reasons = summarize_failure_reasons(results)
     if failure_reasons:
         log("FAILURE REASONS", "；".join(f"{reason}: {count}" for reason, count in failure_reasons.items()))
+    lookup_warning_reasons = summarize_lookup_warnings(results)
+    if lookup_warning_reasons:
+        log("IPLOCATE WARNINGS", "；".join(
+            f"{reason}: {count}" for reason, count in lookup_warning_reasons.items()
+        ))
 
     if unique_nodes and not success and len(worker_errors) == len(unique_nodes):
         die("CLOUDFLARE WORKER", "检测 Worker 全部请求异常，本次不发布（保留上一次产物）")
