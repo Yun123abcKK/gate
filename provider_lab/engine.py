@@ -110,6 +110,12 @@ def evaluate_candidate(
     candidate: Candidate,
     max_latency_ms: float = DEFAULT_MAX_LATENCY_MS,
 ) -> Decision:
+    if (
+        not math.isfinite(max_latency_ms)
+        or max_latency_ms < 0
+        or max_latency_ms > DEFAULT_MAX_LATENCY_MS
+    ):
+        raise ValueError("max_latency_ms must be finite and between 0 and the 1500 ms hard ceiling")
     reasons: list[str] = []
     country_code = candidate.country_code.strip().upper()
     network_type = candidate.network_type.strip().lower()
@@ -141,7 +147,11 @@ def apply_country_caps(
     max_residential_per_country: int = MAX_RESIDENTIAL_PER_COUNTRY,
     max_mobile_per_country: int = MAX_MOBILE_PER_COUNTRY,
 ) -> tuple[list[Decision], list[Decision]]:
-    """Keep residential candidates first, then mobile, within per-country caps."""
+    """Keep residential candidates first, then mobile, within Owner-approved caps."""
+    if not 0 <= max_residential_per_country <= MAX_RESIDENTIAL_PER_COUNTRY:
+        raise ValueError("residential cap cannot exceed 8 per country")
+    if not 0 <= max_mobile_per_country <= MAX_MOBILE_PER_COUNTRY:
+        raise ValueError("mobile cap cannot exceed 4 per country")
     accepted = [item for item in decisions if item.accepted]
     rejected = [item for item in decisions if not item.accepted]
     network_order = {"residential": 0, "mobile": 1}
