@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   validate:
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.number == 2 && github.event.pull_request.head.sha == '4ecf2569a79556cc4331affb47035d4eea901c2b') || (github.event_name == 'workflow_dispatch' && inputs.worker_redeployed) }}
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.number == 2 && github.event.pull_request.head.ref == 'candidate/region-filter-mobile-2relay-r1-20261217') || (github.event_name == 'workflow_dispatch' && inputs.worker_redeployed) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -48,7 +48,7 @@ jobs:
             exit 1
           fi
 
-      - name: Run full live check without deployment
+      - name: Run live diagnostic scan (no export or publish)
         env:
           CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
           CHECK_CONCURRENCY: "4"
@@ -64,131 +64,55 @@ jobs:
           MAX_MOBILE_PER_COUNTRY: "4"
           MAX_EXPORT_LATENCY_MS: "1500"
           MIN_SUCCESS_RATIO: "0.10"
-          PUBLIC_DIR: "public"
+          DIAGNOSTIC_ONLY: "1"
+          DIAGNOSTIC_DIR: "diagnostics"
         run: python vpngate.py
 
-      - name: Verify live output and Worker schema
+      - name: Verify diagnostic report and production isolation
         run: |
           python - <<'PY'
           import json
-          import math
-          from collections import Counter, defaultdict
+          import subprocess
+          from pathlib import Path
 
-          with open("public/data.json", encoding="utf-8") as f:
-              data = json.load(f)
-          with open("public/nodes.txt", encoding="utf-8") as f:
-              lines = [line.strip() for line in f if line.strip()]
-
-          allowed_countries = {"HK", "JP", "SG", "US"}
-          allowed_types = {"residential", "mobile"}
-          metadata = {}
-          flag_mobile = Counter()
-          flag_dc = Counter()
-          org_mobile = Counter()
-
-          def norm_bool(value):
-              if isinstance(value, bool):
-                  return value
-              if isinstance(value, (int, float)) and value in (0, 1):
-                  return bool(value)
-              if isinstance(value, str):
-                  value = value.strip().lower()
-                  if value in {"true", "1", "yes", "on"}:
-                      return True
-                  if value in {"false", "0", "no", "off"}:
-                      return False
-              return None
-
-          for code, group in data.get("countries", {}).items():
-              code = code.upper()
-              for node in group.get("nodes", []):
-                  link = node.get("link")
-                  if not link:
-                      continue
-                  metadata[link] = (code, node)
-                  exit_info = node.get("exit") or {}
-                  mobile_flag = norm_bool(exit_info.get("is_mobile"))
-                  dc_flag = norm_bool(exit_info.get("is_datacenter"))
-                  flag_mobile[str(mobile_flag) if mobile_flag is not None else "missing/unknown"] += 1
-                  flag_dc[str(dc_flag) if dc_flag is not None else "missing/unknown"] += 1
-                  if node.get("network_type") == "mobile":
-                      org_mobile[exit_info.get("org") or "unknown ASN"] += 1
-
-          if not lines:
-              raise SystemExit("FAIL: nodes.txt is empty; previous subscription must remain untouched")
-
-          relays = defaultdict(list)
-          unique_types = {}
-          for line in lines:
-              try:
-                  endpoint, rest = line.split("#", 1)
-                  _remark, link = rest.split("$", 1)
-              except ValueError:
-                  raise SystemExit(f"FAIL: malformed subscription line: {line!r}")
-              if link not in metadata:
-                  raise SystemExit(f"FAIL: exported link has no matching Worker result: {link}")
-              code, node = metadata[link]
-              kind = node.get("network_type") or node.get("residential")
-              exit_info = node.get("exit") or {}
-              exit_code = str(exit_info.get("country_code") or "").upper()
-              latency = float(node.get("latency_ms"))
-              if code not in allowed_countries or exit_code != code:
-                  raise SystemExit(f"FAIL: country attribution/allowlist violation: {code}/{exit_code}")
-              if kind not in allowed_types:
-                  raise SystemExit(f"FAIL: forbidden network type exported: {kind}")
-              if norm_bool(exit_info.get("is_datacenter")) is True:
-                  raise SystemExit("FAIL: Worker-marked datacenter node was exported")
-              if not math.isfinite(latency) or latency < 0 or latency > 1500:
-                  raise SystemExit(f"FAIL: invalid or over-limit latency: {latency}")
-              if norm_bool(exit_info.get("is_mobile")) is True and kind != "mobile":
-                  raise SystemExit("FAIL: Worker mobile flag was not reflected in network_type")
-              if norm_bool(exit_info.get("is_mobile")) is False and kind == "mobile":
-                  raise SystemExit("FAIL: mobile fallback overrode explicit Worker is_mobile=false")
-
-              if endpoint.startswith("["):
-                  relay_host = endpoint[1:].split("]", 1)[0].lower()
-              else:
-                  relay_host = endpoint.rsplit(":", 1)[0].lower()
-              relays[link].append(relay_host)
-              unique_types[link] = (code, kind)
-
-          for link, hosts in relays.items():
-              if len(hosts) != 2 or len(set(hosts)) != 2:
-                  raise SystemExit(f"FAIL: expected exactly two distinct relay hostnames for {link}: {hosts}")
-
-          counts = Counter(unique_types.values())
-          for (code, kind), count in counts.items():
-              limit = 8 if kind == "residential" else 4
-              if count > limit:
-                  raise SystemExit(f"FAIL: {code} {kind} cap exceeded: {count}>{limit}")
-
-          mobile_count = sum(1 for _, kind in unique_types.values() if kind == "mobile")
-          residential_count = sum(1 for _, kind in unique_types.values() if kind == "residential")
-          summary = [
-              "## GATE-R2 live validation (no deployment)",
-              f"- Exported unique exits: {len(unique_types)}",
-              f"- Residential: {residential_count}",
-              f"- Mobile: {mobile_count}",
-              f"- Relay lines: {len(lines)} (exactly two distinct hostnames per exit)",
-              f"- Worker is_mobile values: {dict(flag_mobile)}",
-              f"- Worker is_datacenter values: {dict(flag_dc)}",
-              f"- Mobile ASN fallback samples: {dict(org_mobile)}",
-              "- Country/type/latency/relay/cap checks: PASS",
-              "- Pages deployment: NOT RUN",
-          ]
-          text = "\n".join(summary) + "\n"
-          print(text)
+          report_path = Path("diagnostics/exit-diagnostics.json")
+          markdown_path = Path("diagnostics/exit-diagnostics.md")
+          if not report_path.is_file() or not markdown_path.is_file():
+              raise SystemExit("FAIL: diagnostic report is missing")
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          if report.get("mode") != "diagnostic_only":
+              raise SystemExit("FAIL: run was not marked diagnostic_only")
+          if report.get("thresholds_ms") != [1500, 2000, 2500]:
+              raise SystemExit("FAIL: diagnostic latency thresholds do not match")
+          if report.get("export_policy", {}).get("hard_max_latency_ms") != 1500:
+              raise SystemExit("FAIL: formal 1500ms export hard ceiling changed")
+          if report.get("export_policy", {}).get("latency_relaxation") != "NOT_AUTHORIZED":
+              raise SystemExit("FAIL: diagnostic run must not relax export policy")
+          if report.get("publication") != "NOT_RUN":
+              raise SystemExit("FAIL: publication was not disabled")
+          if report.get("worker_deployment") != "NOT_TOUCHED":
+              raise SystemExit("FAIL: Worker deployment was not disabled")
+          if report.get("pages_deployment") != "NOT_RUN":
+              raise SystemExit("FAIL: Pages deployment was not disabled")
+          subprocess.run(["git", "diff", "--exit-code", "--", "public"], check=True)
+          print("PASS: diagnostic report present; 1500ms policy unchanged; public/ untouched")
+          print(json.dumps(report["overall"], ensure_ascii=False, indent=2))
           with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              f.write(text)
+              f.write("## Diagnostic report verification\n\n")
+              f.write("- Diagnostic-only mode: PASS\n")
+              f.write("- 1,500 ms export hard ceiling: unchanged\n")
+              f.write("- 2,000 / 2,500 ms: diagnostic-only counts\n")
+              f.write("- public/: unchanged\n")
+              f.write("- Pages deployment: NOT RUN\n")
+              f.write("- Worker deployment: NOT TOUCHED\n")
           PY
 
-      - name: Upload validation artifacts (no Pages deployment)
+      - name: Upload diagnostic artifacts (no deployment)
         uses: actions/upload-artifact@v4
         with:
-          name: gate-r2-live-validation
+          name: gate-r2-exit-diagnostics
           path: |
-            public/data.json
-            public/nodes.txt
-            public/index.html
-          retention-days: 2
+            diagnostics/exit-diagnostics.json
+            diagnostics/exit-diagnostics.md
+          retention-days: 7
           if-no-files-found: error
