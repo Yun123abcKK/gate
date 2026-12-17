@@ -182,3 +182,17 @@ These hashes identify the archived candidate source only; they do not prove that
 Before creating URnetwork credentials or changing any production resource, manually preflight the existing EdgeTunnel admin/check route with one known-good SSTP endpoint. Record only a redacted JSON response. Do not paste the full proxy URL, username/password, admin cookie, or token into chat.
 
 Pass requires success=true, a public exit IP/location, and a finite response time. If the route reports request.fetcher.connect unavailable, TCP Loop detected, or another transport failure, stop and resolve the runtime path first. Do not deploy a replacement Worker or Pages bundle as part of this preflight.
+
+
+### Free mobile-carrier discovery — possible supplement, not a pinned hosted exit
+
+The current official Network API also documents a public, no-credential mobile-carrier discovery path:
+
+- POST /network/find-provider-carriers lists carriers for a country/region/city only when at least five active providers in that location have recent egress observations on that mobile ASN.
+- POST /network/find-providers2 accepts the corresponding carrier filter without UR Pro and without a credential.
+- The response is aggregate/provider-discovery evidence; it does not disclose an individual provider's carrier, ASN or exit IP.
+- The documentation does not establish that the free hosted-proxy create call can pin its single HTTPS proxy to one selected carrier.
+
+Use this only as a possible mobile-provider discovery filter. It does not prove that a particular hosted-proxy exit is mobile, and it does not replace final exit-IP/ASN classification. Keep the final measured mobile decision fail-closed.
+
+Official source: https://ur.io/docs/api/network
