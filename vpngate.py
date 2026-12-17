@@ -399,7 +399,7 @@ class Config:
     allowed_countries: tuple[str, ...] = ("HK", "JP", "SG", "US")
     allowed_network_types: tuple[str, ...] = ("residential", "mobile")
     max_mobile_per_country: int = 4
-    max_export_latency_ms: int = 1500
+    max_export_latency_ms: int = 6000
 
     @classmethod
     def load(cls) -> "Config":
@@ -473,7 +473,7 @@ class Config:
             allowed_countries=allowed_countries,
             allowed_network_types=allowed_network_types,
             max_mobile_per_country=_env_int("MAX_MOBILE_PER_COUNTRY", 4),
-            max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", 1500, minimum=0),
+            max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", 6000, minimum=0),
         )
 
 
