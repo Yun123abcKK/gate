@@ -541,3 +541,30 @@ def test_atomic_write_text(tmp_path):
     vpngate.atomic_write_text(str(target), "line1\nline2\n")
     assert target.read_text(encoding="utf-8") == "line1\nline2\n"
     assert list(target.parent.glob("*.tmp-*")) == []
+
+
+def test_check_all_returns_results_in_input_priority_order(monkeypatch):
+    import time
+
+    nodes = [
+        Node("first.opengw.net", 443, "203.0.113.1", "Japan", "JP", ping=10, score=1000),
+        Node("second.opengw.net", 443, "203.0.113.2", "Japan", "JP", ping=20, score=900),
+        Node("third.opengw.net", 443, "203.0.113.3", "Japan", "JP", ping=30, score=800),
+    ]
+    delays = {"first.opengw.net": 0.04, "second.opengw.net": 0.02, "third.opengw.net": 0.0}
+
+    def delayed_check(node, *args, **kwargs):
+        time.sleep(delays[node.host])
+        result = node.to_dict()
+        result.update({"success": True, "status": "success"})
+        return result
+
+    monkeypatch.setattr(vpngate, "check_one", delayed_check)
+    results, timed_out = vpngate.check_all(
+        nodes,
+        session=None,
+        cfg=make_config(concurrency=3, deadline_s=2.0),
+    )
+
+    assert timed_out == 0
+    assert [item["host"] for item in results] == [node.host for node in nodes]
