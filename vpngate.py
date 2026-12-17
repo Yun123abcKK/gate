@@ -19,6 +19,7 @@ import base64
 import csv
 import io
 import json
+import math
 import os
 import re
 import socket
@@ -146,6 +147,9 @@ MOBILE_ORG_KEYWORDS = [
     "EE LIMITED", "THREE UK", "HUTCHISON 3G", "CRICKET WIRELESS",
     "METROPCS", "US CELLULAR", "JIO", "AIRTEL",
 ]
+
+EXPORT_COUNTRY_ALLOWLIST = frozenset({"HK", "JP", "SG", "US"})
+EXPORT_NETWORK_ALLOWLIST = frozenset({"residential", "mobile"})
 
 COUNTRY_ZH = {
     "JP": "日本", "KR": "韩国", "US": "美国", "CA": "加拿大", "RU": "俄罗斯",
@@ -423,6 +427,24 @@ class Config:
         if not 0.0 <= min_success_ratio <= 1.0:
             raise ConfigError("MIN_SUCCESS_RATIO 必须在 0 到 1 之间")
 
+        allowed_countries = tuple(
+            code.strip().upper()
+            for code in os.environ.get("ALLOWED_COUNTRIES", "HK,JP,SG,US").split(",")
+            if code.strip()
+        )
+        allowed_network_types = tuple(
+            kind.strip().lower()
+            for kind in os.environ.get("ALLOWED_NETWORK_TYPES", "residential,mobile").split(",")
+            if kind.strip()
+        )
+        if not allowed_countries or not set(allowed_countries).issubset(EXPORT_COUNTRY_ALLOWLIST):
+            raise ConfigError("ALLOWED_COUNTRIES 必须至少包含一个允许地区，且只能是 HK,JP,SG,US")
+        if (
+            "residential" not in allowed_network_types
+            or not set(allowed_network_types).issubset(EXPORT_NETWORK_ALLOWLIST)
+        ):
+            raise ConfigError("ALLOWED_NETWORK_TYPES 必须包含 residential，且只能使用 residential,mobile")
+
         return cls(
             vpngate_api=os.environ.get("VPNGATE_API", DEFAULT_VPNGATE_API),
             vpngate_mirror=os.environ.get("VPNGATE_MIRROR", DEFAULT_VPNGATE_MIRROR),
@@ -447,16 +469,8 @@ class Config:
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
             probe_edges=_env_bool("PROBE_EDGES", True),
             merge_mirror=_env_bool("MERGE_MIRROR", True),
-            allowed_countries=tuple(
-                code.strip().upper()
-                for code in os.environ.get("ALLOWED_COUNTRIES", "HK,JP,SG,US").split(",")
-                if code.strip()
-            ),
-            allowed_network_types=tuple(
-                kind.strip().lower()
-                for kind in os.environ.get("ALLOWED_NETWORK_TYPES", "residential,mobile").split(",")
-                if kind.strip()
-            ),
+            allowed_countries=allowed_countries,
+            allowed_network_types=allowed_network_types,
             max_mobile_per_country=_env_int("MAX_MOBILE_PER_COUNTRY", 4),
             max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", 1500, minimum=0),
         )
@@ -1078,10 +1092,14 @@ def probe_one_edge(endpoint: str, timeout: float) -> tuple[str, int, bool, int |
                 sock.sendall(req)
                 raw = _recv_http_sample(sock)
 
-        first_line = raw.splitlines()[0].lower() if raw else ""
+        first_line = raw.splitlines()[0].strip() if raw else ""
         lower = raw.lower()
-        is_cf = ("colo=" in lower) or (
-            "200 ok" in first_line and ("cf-ray:" in lower or "server: cloudflare" in lower)
+        status_match = re.match(r"^HTTP/\d(?:\.\d)?\s+(\d{3})\b", first_line, re.I)
+        is_cf = bool(
+            status_match
+            and status_match.group(1) == "200"
+            and "colo=" in lower
+            and ("cf-ray:" in lower or "server: cloudflare" in lower)
         )
         if not is_cf:
             return endpoint, port, False, None
@@ -1167,12 +1185,15 @@ def resolve_edge_hosts(cfg: Config, session: requests.Session) -> tuple[list[str
         "EDGE POOL",
         f"入口地址池: 静态/配置 {len(cfg.edge_hosts)} 个, API {len(api_endpoints)} 个, 合并 {total_candidates} 个",
     )
-    if cfg.probe_edges and not _is_loopback_url(cfg.worker_base):
-        probed = probe_edge_hosts(combined, cfg.edge_probe_timeout)
-        if probed:
-            return probed, total_candidates
-        log("EDGE POOL", "探活全部失败，回退使用原始合并列表")
-    return combined, total_candidates
+    if _is_loopback_url(cfg.worker_base):
+        log("EDGE POOL", "本地回环 Worker 测试模式，跳过公网反代探活")
+        return combined, total_candidates
+    if not cfg.probe_edges:
+        raise ConfigError("生产环境必须启用 PROBE_EDGES=1；拒绝使用未经探活的反代入口")
+    probed = probe_edge_hosts(combined, cfg.edge_probe_timeout)
+    if not probed:
+        raise ConfigError("全部优选反代探活失败，拒绝回退到未经验证的入口；保留上一版订阅")
+    return probed, total_candidates
 
 
 def get_combined_edge_hosts(cfg: Config, session: requests.Session) -> list[str]:
@@ -1332,8 +1353,12 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             f"每个节点需要 {copies} 条不同反代域名，但当前仅有 {len(unique_edge_hosts)} 条活跃域名"
         )
 
-    allowed_countries = {code.upper() for code in cfg.allowed_countries}
-    allowed_types = set(cfg.allowed_network_types)
+    allowed_countries = {str(code).strip().upper() for code in cfg.allowed_countries}
+    allowed_types = {str(kind).strip().lower() for kind in cfg.allowed_network_types}
+    if not allowed_countries or not allowed_countries.issubset(EXPORT_COUNTRY_ALLOWLIST):
+        raise ConfigError("导出国家白名单为空或包含非 HK/JP/SG/US 地区，拒绝生成订阅")
+    if "residential" not in allowed_types or not allowed_types.issubset(EXPORT_NETWORK_ALLOWLIST):
+        raise ConfigError("导出网络类型必须包含 residential，且只能允许 residential/mobile")
     limits = {
         "residential": cfg.max_residential_per_country,
         "mobile": cfg.max_mobile_per_country,
@@ -1381,6 +1406,8 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             try:
                 latency = float(node.get("latency_ms"))
             except (TypeError, ValueError):
+                continue
+            if not math.isfinite(latency) or latency < 0:
                 continue
             if cfg.max_export_latency_ms > 0 and latency > cfg.max_export_latency_ms:
                 continue
