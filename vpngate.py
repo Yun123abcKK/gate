@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import ipaddress
 import io
 import json
 import math
@@ -1844,6 +1845,90 @@ def build_exit_diagnostics(
     }
 
 
+def build_ip_api_targets(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build a minimal, deduplicated list of public target-country exit IPs for one diagnostic lookup."""
+    target_countries = {"HK", "JP", "SG", "US"}
+    targets: dict[str, dict[str, Any]] = {}
+
+    for result in results:
+        if not result.get("success"):
+            continue
+        exit_info = result.get("exit")
+        if not isinstance(exit_info, dict):
+            continue
+
+        country_code = str(exit_info.get("country_code") or "").strip().upper()
+        if country_code not in target_countries:
+            continue
+
+        query = str(exit_info.get("ip") or "").strip()
+        try:
+            address = ipaddress.ip_address(query)
+        except ValueError:
+            continue
+        if not address.is_global:
+            continue
+
+        latency = _diagnostic_latency(result.get("latency_ms"))
+        network_type = str(
+            result.get("network_type") or result.get("residential") or "unknown"
+        ).strip().lower()
+        if network_type not in {"residential", "mobile", "datacenter", "unknown"}:
+            network_type = "unknown"
+
+        candidate = {
+            "query": query,
+            "iplocate_country_code": country_code,
+            "iplocate_network_type": network_type,
+            "iplocate_is_mobile": exit_info.get("is_mobile"),
+            "iplocate_is_datacenter": exit_info.get("is_datacenter"),
+            "iplocate_company_name": str(exit_info.get("company_name") or "").strip() or None,
+            "iplocate_asn_org": str(exit_info.get("asn_org") or "").strip() or None,
+            "sample_latency_ms": latency,
+        }
+        existing = targets.get(query)
+        if existing is None:
+            targets[query] = candidate
+            continue
+
+        if latency is not None and (
+            existing["sample_latency_ms"] is None
+            or latency < existing["sample_latency_ms"]
+        ):
+            existing["sample_latency_ms"] = latency
+        if existing["iplocate_country_code"] != country_code:
+            existing["country_code_conflict"] = True
+        if existing["iplocate_network_type"] != network_type:
+            existing["network_type_conflict"] = True
+
+    return sorted(
+        targets.values(),
+        key=lambda item: (
+            ipaddress.ip_address(item["query"]).version,
+            ipaddress.ip_address(item["query"]).packed,
+        ),
+    )
+
+
+def write_ip_api_targets(results: list[dict[str, Any]], output_dir: str) -> tuple[str, int]:
+    """Write IP-API lookup context; only the query IPs are sent to the third party."""
+    targets = build_ip_api_targets(results)
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, "ip-api-targets.json")
+    document = {
+        "schema_version": 1,
+        "mode": "diagnostic_only",
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "target_count": len(targets),
+        "targets": targets,
+    }
+    atomic_write_text(
+        path,
+        json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
+    return path, len(targets)
+
+
 def render_exit_diagnostics_markdown(diagnostics: dict[str, Any]) -> str:
     def cell(value: Any) -> str:
         return str(value if value is not None else "—").replace("|", "\\|").replace("\n", " ")
@@ -2039,11 +2124,18 @@ def main() -> None:
         }
         output_dir = os.environ.get("DIAGNOSTIC_DIR", "diagnostics").strip() or "diagnostics"
         json_path, markdown_path = write_exit_diagnostics(diagnostics, output_dir)
+        ip_api_targets_path, ip_api_target_count = write_ip_api_targets(results, output_dir)
         log(
             "DIAGNOSTIC",
             f"目标地区成功节点 {diagnostics['overall']['target_country_success_nodes']}, "
             f"唯一出口 IP {diagnostics['overall']['target_country_unique_exit_ips']}",
         )
+        log(
+            "DIAGNOSTIC",
+            f"IP-API 单次批量核验目标 {ip_api_target_count} 个唯一公网出口 IP "
+            f"（仅写入临时诊断产物）",
+        )
+        log("DIAGNOSTIC", f"IP-API 目标清单已生成: {_display_path(ip_api_targets_path)}")
         log("DIAGNOSTIC", f"报告已生成: {_display_path(json_path)}")
         log("DIAGNOSTIC", f"报告已生成: {_display_path(markdown_path)}")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
