@@ -272,3 +272,55 @@ A narrow fix now restores original prioritized input order after all concurrent 
 5. Only after the current pipeline is accepted and the credential-safe adapter contract is ready should URnetwork be connected.
 
 No URnetwork account, token, or adapter has been created or used.
+
+
+## 8. Gate → EdgeTunnel ADD.txt ingestion contract — verified from archived source and live KV metadata
+
+This section corrects the earlier assumption that Gate and EdgeTunnel were entirely separate outputs. Their intended data format is compatible, but the live integration has not yet been performed.
+
+### 8.1 Exact format compatibility
+
+The GATE-R2 candidate emits each selected node in this shape:
+
+`relay-host:port#remark$sstp://vpn:vpn@upstream-host:port`
+
+The archived EdgeTunnel source confirms:
+
+- Authenticated `POST /admin/ADD.txt` reads the raw request body and replaces the KV key `ADD.txt`.
+- `GET /admin/ADD.txt` returns the stored text.
+- When local subscription generation is enabled and random-IP mode is disabled, the subscription generator reads `ADD.txt`.
+- It parses each line as a preferred relay address plus remark.
+- It explicitly recognizes `$sstp://...` inside the remark, parses the SSTP upstream credentials/host/port, and builds a chained-proxy route for that upstream.
+
+Therefore the GATE-R2 `relay#remark$sstp://upstream` line shape is compatible with the EdgeTunnel chain-proxy parser. This is the intended handoff format; it is not an ordinary list of VPN hosts.
+
+### 8.2 Current live EdgeTunnel ADD.txt state (read-only)
+
+The current bound KV namespace was inspected through Cloudflare's read-only KV API. Only aggregate metadata was returned; raw values were not exposed.
+
+- Key `ADD.txt`: exists.
+- Non-empty lines: 77.
+- Unique relay hostnames: 75.
+- SSTP chain-proxy lines: 0.
+- Credential patterns present: false.
+
+This confirms that the live EdgeTunnel list has not yet been populated with Gate SSTP chain entries. The two pipelines are not yet connected in production.
+
+### 8.3 Important overwrite and runtime constraints
+
+- `POST /admin/ADD.txt` replaces the entire `ADD.txt` value; it is not append-only.
+- A direct upload of the Gate output would replace the current 77-line list. Preserve a rollback copy and do not overwrite it until a single canary has passed.
+- The Gate candidate's fail-closed output guard prevents an empty or ineligible result from replacing its previous `nodes.txt`.
+- The EdgeTunnel chain-proxy path calls the same archived `创建请求TCP连接器(request)` / `request.fetcher.connect` helper used by `/admin/check`. Thus a successful format parse alone does not prove the upstream SSTP tunnel can connect.
+- The current Gate probe Worker and EdgeTunnel use different TCP APIs. Gate scan success is not proof that the EdgeTunnel chain-proxy runtime works.
+
+### 8.4 Safe integration order
+
+1. Keep the existing 77-line EdgeTunnel ADD.txt untouched.
+2. Select exactly one Gate-verified upstream SSTP candidate and construct one temporary canary line using the Gate output format.
+3. Back up the existing ADD.txt value, then write the old list plus the single canary line through the authenticated path or a narrowly scoped KV token.
+4. Verify the EdgeTunnel subscription contains the canary and perform one controlled client connection test.
+5. If the connection fails, restore the original ADD.txt immediately; do not add more providers.
+6. Only after the canary passes should an automated GitHub Actions sync be considered. Prefer a Cloudflare API token scoped to this KV namespace over storing the EdgeTunnel admin password in GitHub Secrets.
+
+No ADD.txt value was written, replaced, or appended during this review. No canary has been run. URnetwork remains inactive.
