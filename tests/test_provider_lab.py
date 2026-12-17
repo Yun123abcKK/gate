@@ -13,7 +13,7 @@ def test_offline_simulation_applies_the_expected_policy():
 
     assert report["mode"] == "offline_simulation"
     assert report["policy"]["allowed_countries"] == ["HK", "JP", "SG", "US"]
-    assert report["policy"]["max_export_latency_ms"] == 6000.0
+    assert report["policy"]["max_export_latency_ms"] == 1500.0
     assert report["policy"]["required_distinct_relay_hostnames"] == 2
     assert report["summary"]["discovered"] == 8
     assert report["summary"]["accepted"] == 3
@@ -65,7 +65,7 @@ def test_latency_ceiling_is_inclusive():
         "latency-boundary",
         "JP",
         "residential",
-        6000,
+        1500,
         ("relay-a.example.invalid", "relay-b.example.invalid"),
     )
 
