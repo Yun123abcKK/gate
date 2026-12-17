@@ -376,6 +376,44 @@ def test_build_nodes_text_requires_two_distinct_relay_hosts():
         )
 
 
+def test_check_once_preserves_nonfatal_iplocate_warning():
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "success": True,
+                "responseTime": 85,
+                "colo": "NRT",
+                "lookupWarning": "IPLocate API 返回 429（额度/速率限制）；代理连接和出口 IP 已确认。",
+                "exit": {
+                    "ip": "203.0.113.10",
+                    "country": "Japan",
+                    "country_code": "JP",
+                    "asn": {"asn": 2516, "org": "NTT"},
+                    "is_datacenter": False,
+                    "is_mobile": True,
+                },
+            }
+
+    class FakeSession:
+        @staticmethod
+        def get(url, timeout):
+            assert "a.opengw.net%3A443" in url
+            assert timeout == 5.0
+            return FakeResponse()
+
+    node = Node("a.opengw.net", 443, "1.1.1.1", "Japan", "JP")
+    result = vpngate._check_once(
+        node, FakeSession(), "https://w.example/check?sstp=vpn:vpn@", 5.0
+    )
+    assert result["success"] is True
+    assert result["network_type"] == "mobile"
+    assert result["exit"]["is_mobile"] is True
+    assert "429" in result["lookup_warning"]
+
+
 def test_check_one_retries_and_recovers(monkeypatch):
     calls = {"count": 0}
     node = Node("a.opengw.net", 443, "1.1.1.1", "Japan", "JP")
@@ -589,6 +627,21 @@ def test_summarize_failure_reasons_groups_worker_and_node_failures():
         "HTTP 429": 1,
         "ConnectTimeout": 1,
         "timeout": 1,
+    }
+
+
+def test_summarize_lookup_warnings_groups_429_key_and_http_errors():
+    results = [
+        {"success": True, "lookup_warning": "IPLocate API 返回 429（额度限制）"},
+        {"success": True, "lookup_warning": "IPLOCATE_API_KEY 未配置"},
+        {"success": True, "lookup_warning": "IPLocate API HTTP 503：upstream error"},
+        {"success": True, "lookup_warning": "IPLocate API 返回 429（额度限制）"},
+        {"success": True},
+    ]
+    assert vpngate.summarize_lookup_warnings(results) == {
+        "IPLocate 429/quota": 2,
+        "IPLocate API key missing": 1,
+        "IPLocate HTTP 503": 1,
     }
 
 
