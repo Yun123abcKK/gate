@@ -110,6 +110,8 @@ def build_crosscheck_report(
                 counts["mobile_positive"] += 1
                 if current_type != "mobile":
                     flags.append("ip_api_mobile_positive_not_reflected_by_iplocate")
+            if api_mobile is True and api_hosting is True:
+                flags.append("ip_api_mobile_and_hosting_both_true")
             elif api_mobile is False and current_type == "mobile":
                 flags.append("iplocate_mobile_not_confirmed_by_ip_api")
 
@@ -150,7 +152,9 @@ def build_crosscheck_report(
             summary["unverified_non_mobile_non_hosting"] += int(
                 api_type == "non_mobile_non_hosting_unverified"
             )
-            summary["disagreements"] += int(bool(flags))
+            summary["disagreements"] += int(
+                any(flag != "ip_api_lookup_failed_or_missing" for flag in flags)
+            )
 
         records.append(
             {
