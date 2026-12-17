@@ -418,12 +418,12 @@ def test_write_outputs_preserves_previous_subscription_when_filter_is_empty(tmp_
     public_dir = tmp_path / "public"
     public_dir.mkdir()
     old_nodes = public_dir / "nodes.txt"
-    old_nodes.write_text("OLD-SUBSCRIPTION\\n", encoding="utf-8")
+    old_nodes.write_text("OLD-SUBSCRIPTION\n", encoding="utf-8")
     cfg = make_config(public_dir=str(public_dir), template_html=str(tmp_path / "missing.html"))
     data = {"stats": {}, "countries": {}}
     with pytest.raises(ConfigError, match="没有合格节点"):
         vpngate.write_outputs(data, cfg, ["e1.example.com:443", "e2.example.com:443"])
-    assert old_nodes.read_text(encoding="utf-8") == "OLD-SUBSCRIPTION\\n"
+    assert old_nodes.read_text(encoding="utf-8") == "OLD-SUBSCRIPTION\n"
 
 
 def test_probe_edge_hosts_sorts_and_interleaves(monkeypatch):
@@ -493,7 +493,7 @@ def test_probe_one_edge_validates_cf_trace_and_rejects_403(monkeypatch):
     monkeypatch.setattr(
         vpngate.socket,
         "create_connection",
-        make_conn(b"HTTP/1.1 403 Forbidden\\r\\nserver: cloudflare\\r\\ncf-ray: abc\\r\\n\\r\\ncolo=NRT\\n"),
+        make_conn(b"HTTP/1.1 403 Forbidden\r\nserver: cloudflare\r\ncf-ray: abc\r\n\r\ncolo=NRT\n"),
     )
     _, _, ok_403_with_trace, _ = vpngate.probe_one_edge("blocked-trace.example.com:80", 2.0)
     assert ok_403_with_trace is False
@@ -599,6 +599,24 @@ def test_enforce_min_success_ratio_rejects_low_quality_run():
     with pytest.raises(SystemExit) as excinfo:
         vpngate.enforce_min_success_ratio(9, 100, 0.10)
     assert excinfo.value.code == 2
+
+
+def test_config_rejects_empty_or_out_of_scope_country_allowlist(monkeypatch):
+    monkeypatch.setenv("CHECK_WORKER", "worker.example.com")
+    monkeypatch.setenv("ALLOWED_COUNTRIES", "")
+    with pytest.raises(ConfigError, match="ALLOWED_COUNTRIES"):
+        vpngate.Config.load()
+
+    monkeypatch.setenv("ALLOWED_COUNTRIES", "CA")
+    with pytest.raises(ConfigError, match="ALLOWED_COUNTRIES"):
+        vpngate.Config.load()
+
+
+def test_config_rejects_datacenter_or_unknown_export_types(monkeypatch):
+    monkeypatch.setenv("CHECK_WORKER", "worker.example.com")
+    monkeypatch.setenv("ALLOWED_NETWORK_TYPES", "residential,datacenter")
+    with pytest.raises(ConfigError, match="ALLOWED_NETWORK_TYPES"):
+        vpngate.Config.load()
 
 
 def test_config_defaults_min_success_ratio_to_ten_percent(monkeypatch):
