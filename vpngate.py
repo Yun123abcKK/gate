@@ -375,7 +375,7 @@ class Config:
     max_residential_per_country: int
     max_datacenter_per_country: int
     vpngate_extra_mirrors: tuple[str, ...] = DEFAULT_VPNGATE_EXTRA_MIRRORS
-    check_retries: int = 1
+    check_retries: int = 0
     edge_per_node: int = 3
     fast_latency_ms: int = 1500
     edge_probe_timeout: float = 3.5
@@ -405,25 +405,29 @@ class Config:
         else:
             extra_mirrors = DEFAULT_VPNGATE_EXTRA_MIRRORS
 
+        min_success_ratio = _env_float("MIN_SUCCESS_RATIO", 0.10, minimum=0.0)
+        if not 0.0 <= min_success_ratio <= 1.0:
+            raise ConfigError("MIN_SUCCESS_RATIO 必须在 0 到 1 之间")
+
         return cls(
             vpngate_api=os.environ.get("VPNGATE_API", DEFAULT_VPNGATE_API),
             vpngate_mirror=os.environ.get("VPNGATE_MIRROR", DEFAULT_VPNGATE_MIRROR),
             worker_base=worker_base,
-            concurrency=_env_int("CHECK_CONCURRENCY", 20, minimum=1),
+            concurrency=_env_int("CHECK_CONCURRENCY", 4, minimum=1),
             check_timeout=_env_float("CHECK_TIMEOUT", 25.0, minimum=1.0),
             deadline_s=_env_float("CHECK_DEADLINE", 1200.0, minimum=30.0),
             http_timeout=_env_float("HTTP_TIMEOUT", 60.0, minimum=5.0),
-            max_check_nodes=_env_int("MAX_CHECK_NODES", 150),
+            max_check_nodes=_env_int("MAX_CHECK_NODES", 0),
             public_dir=os.environ.get("PUBLIC_DIR", os.path.join(REPO_DIR, "public")),
             template_html=os.path.join(REPO_DIR, "web", "index.html"),
             edge_hosts=tuple(edge_hosts),
             optimal_api=os.environ.get("OPTIMAL_API", DEFAULT_OPTIMAL_API),
             nodes_url=derive_nodes_url(),
-            min_success_ratio=_env_float("MIN_SUCCESS_RATIO", 0.0, minimum=0.0),
+            min_success_ratio=min_success_ratio,
             max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 50),
             max_datacenter_per_country=_env_int("MAX_DATACENTER_PER_COUNTRY", 30),
             vpngate_extra_mirrors=extra_mirrors,
-            check_retries=_env_int("CHECK_RETRIES", 1, minimum=0),
+            check_retries=_env_int("CHECK_RETRIES", 0, minimum=0),
             edge_per_node=_env_int("EDGE_PER_NODE", 3, minimum=1),
             fast_latency_ms=_env_int("FAST_LATENCY_MS", 1500, minimum=0),
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
@@ -744,10 +748,27 @@ def prioritize(nodes: list[Node]) -> list[Node]:
 # ---------------------------------------------------------------------------
 # 分类（以 Worker 的出口信息为准，缺失时才看 Operator 关键字）
 # ---------------------------------------------------------------------------
-def classify_network(org: str | None, is_datacenter: bool | None) -> str:
-    if is_datacenter is True:
+def _normalize_optional_bool(value: Any) -> bool | None:
+    """Normalize JSON boolean-like values without treating unknown strings as False."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off"}:
+            return False
+    return None
+
+
+def classify_network(org: str | None, is_datacenter: Any) -> str:
+    # Worker 的明确布尔标记优先；兼容部分 Worker 返回字符串/数字的情况。
+    datacenter_flag = _normalize_optional_bool(is_datacenter)
+    if datacenter_flag is True:
         return "datacenter"
-    if is_datacenter is False:
+    if datacenter_flag is False:
         return "residential"
     upper = (org or "").upper()
     if upper:
@@ -1120,6 +1141,35 @@ def sanitize_remark(text: str) -> str:
     return re.sub(r"[#$\r\n]", "", text).strip() or "节点"
 
 
+def summarize_failure_reasons(results: list[dict[str, Any]]) -> dict[str, int]:
+    """Return stable, low-cardinality failure buckets for run diagnostics."""
+    counts: dict[str, int] = {}
+    for result in results:
+        if result.get("success"):
+            continue
+        error = str(result.get("error") or "").strip()
+        lowered = error.lower()
+        if result.get("rate_limited"):
+            reason = "HTTP 429"
+        elif result.get("worker_error"):
+            if lowered.startswith("http ") and len(error.split()) >= 2:
+                reason = " ".join(error.split()[:2]).upper()
+            elif ":" in error:
+                reason = error.split(":", 1)[0][:60]
+            else:
+                reason = "worker_error"
+        elif "handshake" in lowered:
+            reason = "handshake_failure"
+        elif "timeout" in lowered or "timed out" in lowered:
+            reason = "timeout"
+        elif error:
+            reason = error[:80]
+        else:
+            reason = "unknown"
+        counts[reason] = counts.get(reason, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 def build_outputs(
     results: list[dict[str, Any]],
     raw_count: int,
@@ -1134,8 +1184,23 @@ def build_outputs(
 ) -> dict[str, Any]:
     available = [r for r in results if r.get("success")]
     countries: dict[str, dict[str, Any]] = {}
-    for node in available:
-        code = (node.get("country_code") or "").upper() or "??"
+    for result in available:
+        node = dict(result)
+        exit_info = node.get("exit")
+        if not isinstance(exit_info, dict):
+            exit_info = {}
+        exit_code = str(exit_info.get("country_code") or "").strip().upper()
+        if re.fullmatch(r"[A-Z]{2}", exit_code):
+            # 保留 VPN Gate 原始节点国家，国家分组改用 Worker 实测出口国家。
+            if not node.get("vpngate_country"):
+                node["vpngate_country"] = node.get("country")
+            if not node.get("vpngate_country_code"):
+                node["vpngate_country_code"] = node.get("country_code")
+            node["country_code"] = exit_code
+            exit_name = str(exit_info.get("country") or "").strip()
+            node["country"] = exit_name or COUNTRY_ZH.get(exit_code) or exit_code
+
+        code = (str(node.get("country_code") or "").strip().upper() or "??")
         name = node.get("country") or COUNTRY_ZH.get(code) or code
         group = countries.setdefault(
             code, {"code": code, "name": name, "count": 0, "residential": 0, "datacenter": 0, "unknown": 0, "nodes": []}
@@ -1158,7 +1223,9 @@ def build_outputs(
         "sstp_nodes": sstp_count,
         "checked": len(results),
         "success": len(available),
+        "success_ratio": round(len(available) / len(results), 4) if results else 0.0,
         "failed": len(results) - len(available),
+        "failure_reasons": summarize_failure_reasons(results),
         "worker_errors": sum(1 for r in results if r.get("worker_error")),
         "worker_requests": worker_requests,
         "timed_out": timed_out,
@@ -1304,6 +1371,7 @@ def write_step_summary(data: dict[str, Any], nodes_count: int, cfg: Config) -> N
         f"| SSTP 候选 | {stats['sstp_nodes']} |\n",
         f"| 已检测 | {stats['checked']} |\n",
         f"| 可用出口 | {stats['success']} |\n",
+        f"| 成功率 | {stats.get('success_ratio', 0.0):.1%} |\n",
         f"| 失败 | {stats['failed']}（Worker 异常 {stats['worker_errors']}）|\n",
         f"| Worker 请求消耗 | {worker_reqs}（占免费日额 {quota_pct:.2f}%）|\n",
         f"| 国家/地区 | {stats['countries']} |\n",
@@ -1331,6 +1399,18 @@ def _display_path(path: str) -> str:
         return os.path.relpath(path, REPO_DIR)
     except ValueError:
         return path
+
+
+def enforce_min_success_ratio(success_count: int, checked_count: int, minimum: float) -> float:
+    """Reject a run whose measured success ratio is below the publication threshold."""
+    ratio = success_count / checked_count if checked_count else 0.0
+    if minimum > 0 and ratio < minimum:
+        die(
+            "RESULT",
+            f"成功率 {ratio:.1%} 低于阈值 {minimum:.1%}，"
+            "本次不发布（保留上一次产物）；确认无误可调低 MIN_SUCCESS_RATIO",
+        )
+    return ratio
 
 
 def main() -> None:
@@ -1385,11 +1465,16 @@ def main() -> None:
     worker_requests = sum(int(r.get("attempts") or 0) for r in results)
     quota_pct = (worker_requests / CF_FREE_DAILY_REQUESTS) * 100
 
+    ratio = len(success) / len(unique_nodes) if unique_nodes else 0.0
     log(
         "CLOUDFLARE WORKER",
         f"成功 {len(success)}, 失败 {len(failed)}（Worker 异常 {len(worker_errors)}）, "
-        f"实际消耗 Worker 请求 {worker_requests} 次（占免费日额 {quota_pct:.2f}%）, 用时 {elapsed:.1f}s",
+        f"成功率 {ratio:.1%}, 实际消耗 Worker 请求 {worker_requests} 次 "
+        f"（占免费日额 {quota_pct:.2f}%）, 用时 {elapsed:.1f}s",
     )
+    failure_reasons = summarize_failure_reasons(results)
+    if failure_reasons:
+        log("FAILURE REASONS", "；".join(f"{reason}: {count}" for reason, count in failure_reasons.items()))
 
     if unique_nodes and not success and len(worker_errors) == len(unique_nodes):
         die("CLOUDFLARE WORKER", "检测 Worker 全部请求异常，本次不发布（保留上一次产物）")
@@ -1397,13 +1482,7 @@ def main() -> None:
     if unique_nodes and not success:
         die("RESULT", "所有节点检测失败，本次不发布（保留上一次产物）")
 
-    ratio = len(success) / len(unique_nodes) if unique_nodes else 0.0
-    if cfg.min_success_ratio > 0 and ratio < cfg.min_success_ratio:
-        die(
-            "RESULT",
-            f"成功率 {ratio:.1%} 低于阈值 {cfg.min_success_ratio:.1%}，"
-            "本次不发布（保留上一次产物）；确认无误可调低 MIN_SUCCESS_RATIO",
-        )
+    enforce_min_success_ratio(len(success), len(unique_nodes), cfg.min_success_ratio)
 
     edge_hosts, edge_total = resolve_edge_hosts(cfg, api_session)
     edge_alive = len(edge_hosts)

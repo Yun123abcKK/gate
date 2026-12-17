@@ -140,6 +140,28 @@ def test_main_generates_all_artifacts(server, monkeypatch, tmp_path):
     assert "VPN Gate SSTP" in html
 
 
+def test_main_groups_by_worker_exit_country_and_preserves_vpngate_origin(server, monkeypatch, tmp_path):
+    payload = json.loads(json.dumps(CHECK_OK))
+    payload["exit"]["country"] = "United States"
+    payload["exit"]["country_code"] = "US"
+    base = server(make_csv(), payload)
+    prepare_env(monkeypatch, base, tmp_path / "public", MIN_SUCCESS_RATIO="0.10")
+
+    vpngate.main()
+
+    data = json.loads((tmp_path / "public" / "data.json").read_text(encoding="utf-8"))
+    assert list(data["countries"]) == ["US"]
+    node = data["countries"]["US"]["nodes"][0]
+    assert node["country"] == "United States"
+    assert node["country_code"] == "US"
+    assert node["vpngate_country"] == "Japan"
+    assert node["vpngate_country_code"] == "JP"
+    assert data["stats"]["success_ratio"] == 1.0
+
+    nodes_text = (tmp_path / "public" / "nodes.txt").read_text(encoding="utf-8")
+    assert nodes_text.startswith("edge.example.com:443#美国-住宅-01$")
+
+
 def test_main_refuses_to_publish_when_all_checks_fail(server, monkeypatch, tmp_path):
     base = server(make_csv(), CHECK_FAIL)
     public_dir = tmp_path / "public"

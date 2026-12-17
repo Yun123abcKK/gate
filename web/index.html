@@ -209,6 +209,7 @@
         var s = d.stats || {};
         var items = [
           ['可用出口', s.success != null ? s.success : 0],
+          ['成功率', (((s.success_ratio != null ? s.success_ratio : (s.checked ? s.success / s.checked : 0)) * 100).toFixed(1)) + '%'],
           ['国家/地区', s.countries != null ? s.countries : 0],
           ['住宅出口', s.residential_est != null ? s.residential_est : 0],
           ['机房出口', s.datacenter_est != null ? s.datacenter_est : 0],
