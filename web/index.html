@@ -86,6 +86,7 @@
     }
     .pill.res { color: #1a7f37; border-color: #b7e4c7; background: #eefbf1; }
     .pill.dc { color: #9a6700; border-color: #f0d69a; background: #fff8e5; }
+    .pill.mobile { color: #0969da; border-color: #b6d7ff; background: #eef6ff; }
     .node {
       display: flex;
       flex-wrap: wrap;
@@ -139,6 +140,7 @@
       <input id="search" type="search" placeholder="搜索主机 / 国家 / 运营商，例如 japan、ntt" />
       <button data-filter="all" class="active">全部</button>
       <button data-filter="residential">住宅</button>
+      <button data-filter="mobile">移动</button>
       <button data-filter="datacenter">机房</button>
       <button data-filter="unknown">未识别</button>
       <button id="copy-all">复制全部链接</button>
@@ -212,6 +214,7 @@
           ['成功率', (((s.success_ratio != null ? s.success_ratio : (s.checked ? s.success / s.checked : 0)) * 100).toFixed(1)) + '%'],
           ['国家/地区', s.countries != null ? s.countries : 0],
           ['住宅出口', s.residential_est != null ? s.residential_est : 0],
+          ['移动出口', s.mobile_est != null ? s.mobile_est : 0],
           ['机房出口', s.datacenter_est != null ? s.datacenter_est : 0],
           ['已检测', s.checked != null ? s.checked : 0],
           ['失败', s.failed != null ? s.failed : 0],
@@ -265,17 +268,19 @@
             '<span class="pill">' + esc(g.code || '??') + '</span>' +
             '<span class="pill">共 ' + esc(nodes.length) + ' 个</span>' +
             '<span class="pill res">住宅 ' + esc(g.residential || 0) + '</span>' +
+            '<span class="pill mobile">移动 ' + esc(g.mobile || 0) + '</span>' +
             '<span class="pill dc">机房 ' + esc(g.datacenter || 0) + '</span>' +
             '</div>';
           nodes.forEach(function (n) {
             var kind = n.residential === 'residential' ? '住宅'
-              : (n.residential === 'datacenter' ? '机房' : '未知');
+              : (n.residential === 'mobile' ? '移动'
+                : (n.residential === 'datacenter' ? '机房' : '未知'));
             var latency = n.latency_ms != null ? esc(n.latency_ms) + ' ms' : '—';
             var org = n.exit && n.exit.org ? esc(n.exit.org) : '';
             var exitCountry = n.exit && n.exit.country ? esc(n.exit.country) : '';
             html += '<div class="node">' +
               '<span class="host">' + esc(n.host) + ':' + esc(n.port) + '</span>' +
-              '<span class="pill ' + (n.residential === 'residential' ? 'res' : (n.residential === 'datacenter' ? 'dc' : '')) + '">' + kind + '</span>' +
+              '<span class="pill ' + (n.residential === 'residential' ? 'res' : (n.residential === 'mobile' ? 'mobile' : (n.residential === 'datacenter' ? 'dc' : ''))) + '">' + kind + '</span>' +
               '<span class="muted">' + latency + '</span>' +
               (exitCountry ? '<span class="muted">出口 ' + exitCountry + '</span>' : '') +
               (org ? '<span class="muted grow">' + org + '</span>' : '<span class="grow"></span>') +

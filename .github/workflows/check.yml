@@ -64,7 +64,12 @@ jobs:
           CHECK_TIMEOUT: ${{ github.event.inputs.timeout || '25' }}
           MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '0' }}
           CHECK_RETRIES: '0'
-          EDGE_PER_NODE: '3'
+          EDGE_PER_NODE: '2'
+          ALLOWED_COUNTRIES: 'HK,JP,SG,US'
+          ALLOWED_NETWORK_TYPES: 'residential,mobile'
+          MAX_RESIDENTIAL_PER_COUNTRY: '8'
+          MAX_MOBILE_PER_COUNTRY: '4'
+          MAX_EXPORT_LATENCY_MS: '1500'
           MIN_SUCCESS_RATIO: '0.10'
         run: python vpngate.py
 

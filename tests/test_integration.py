@@ -103,7 +103,7 @@ def prepare_env(monkeypatch, base: str, public_dir, **extra):
     monkeypatch.setenv("CHECK_WORKER", f"{base}/check?sstp=vpn:vpn@")
     monkeypatch.setenv("PUBLIC_DIR", str(public_dir))
     monkeypatch.setenv("OPTIMAL_API", "")
-    monkeypatch.setenv("EDGE_HOSTS", "edge.example.com:443")
+    monkeypatch.setenv("EDGE_HOSTS", "edge1.example.com:443,edge2.example.com:8443")
     monkeypatch.setenv("CHECK_CONCURRENCY", "2")
     monkeypatch.setenv("CHECK_TIMEOUT", "5")
     monkeypatch.setenv("CHECK_DEADLINE", "60")
@@ -132,9 +132,15 @@ def test_main_generates_all_artifacts(server, monkeypatch, tmp_path):
     assert data["worker_host"].startswith("127.0.0.1")
 
     nodes_text = (tmp_path / "public" / "nodes.txt").read_text(encoding="utf-8")
-    assert nodes_text.strip() == (
-        "edge.example.com:443#日本-住宅-01$sstp://vpn:vpn@public-vpn-1.opengw.net:443"
+    lines = nodes_text.strip().splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith(
+        "edge1.example.com:443#日本-住宅-01-线1$sstp://vpn:vpn@public-vpn-1.opengw.net:443"
     )
+    assert lines[1].startswith(
+        "edge2.example.com:8443#日本-住宅-01-线2$sstp://vpn:vpn@public-vpn-1.opengw.net:443"
+    )
+    assert data["stats"]["exported_nodes"] == 2
 
     html = (tmp_path / "public" / "index.html").read_text(encoding="utf-8")
     assert "VPN Gate SSTP" in html
@@ -159,7 +165,10 @@ def test_main_groups_by_worker_exit_country_and_preserves_vpngate_origin(server,
     assert data["stats"]["success_ratio"] == 1.0
 
     nodes_text = (tmp_path / "public" / "nodes.txt").read_text(encoding="utf-8")
-    assert nodes_text.startswith("edge.example.com:443#美国-住宅-01$")
+    lines = nodes_text.strip().splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("edge1.example.com:443#美国-住宅-01-线1$")
+    assert lines[1].startswith("edge2.example.com:8443#美国-住宅-01-线2$")
 
 
 def test_main_refuses_to_publish_when_all_checks_fail(server, monkeypatch, tmp_path):
