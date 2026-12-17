@@ -1,1 +1,0 @@
-Owner-approved second diagnostic-only scan. Export hard ceiling remains 1500ms. No subscription export, Pages deployment, Worker deployment, merge, or production mutation.
