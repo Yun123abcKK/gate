@@ -1,0 +1,143 @@
+name: GATE-R2 One-Shot Diagnostic Refresh (No Publish)
+
+on:
+  push:
+    branches:
+      - diagnostic/gate-refresh-20261218
+    paths:
+      - ".github/workflows/gate-refresh.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-r2-diagnostic-refresh-20261218
+  cancel-in-progress: false
+
+jobs:
+  diagnostic:
+    if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'run approved diagnostic-only gate refresh' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact approved candidate
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install existing scanner dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate existing Gate Worker secret without revealing it
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+        run: |
+          if [ -z "${DOMAIN}" ]; then
+            echo "::error::Existing Actions secret DOMAIN is missing"
+            exit 1
+          fi
+          echo "Existing Worker host secret is present; value suppressed."
+
+      - name: Run one bounded diagnostic-only Gate refresh
+        env:
+          CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
+          CHECK_CONCURRENCY: "4"
+          CHECK_TIMEOUT: "25"
+          CHECK_DEADLINE: "1200"
+          MAX_CHECK_NODES: "288"
+          CHECK_RETRIES: "0"
+          EDGE_PER_NODE: "2"
+          PROBE_EDGES: "1"
+          ALLOWED_COUNTRIES: "HK,JP,SG,US"
+          ALLOWED_NETWORK_TYPES: "residential,mobile"
+          MAX_RESIDENTIAL_PER_COUNTRY: "8"
+          MAX_MOBILE_PER_COUNTRY: "4"
+          MAX_EXPORT_LATENCY_MS: "1500"
+          MIN_SUCCESS_RATIO: "0.10"
+          DIAGNOSTIC_ONLY: "1"
+          DIAGNOSTIC_DIR: "diagnostics"
+        run: python vpngate.py
+
+      - name: Assert no-publication contract and remove unused IP lookup targets
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          report_path = Path("diagnostics/exit-diagnostics.json")
+          markdown_path = Path("diagnostics/exit-diagnostics.md")
+          targets_path = Path("diagnostics/ip-api-targets.json")
+          if not report_path.is_file() or not markdown_path.is_file():
+              raise SystemExit("FAIL: required diagnostic report is missing")
+
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          if report.get("mode") != "diagnostic_only":
+              raise SystemExit("FAIL: run was not diagnostic_only")
+          if report.get("thresholds_ms") != [1500, 2000, 2500]:
+              raise SystemExit("FAIL: diagnostic thresholds changed")
+          policy = report.get("export_policy", {})
+          if policy.get("hard_max_latency_ms") != 1500:
+              raise SystemExit("FAIL: formal 1500ms export hard ceiling changed")
+          if policy.get("latency_relaxation") != "NOT_AUTHORIZED":
+              raise SystemExit("FAIL: latency relaxation was enabled")
+          if report.get("publication") != "NOT_RUN":
+              raise SystemExit("FAIL: subscription publication was not disabled")
+          if report.get("worker_deployment") != "NOT_TOUCHED":
+              raise SystemExit("FAIL: Worker deployment was not disabled")
+          if report.get("pages_deployment") != "NOT_RUN":
+              raise SystemExit("FAIL: Pages deployment was not disabled")
+
+          run = report.get("run", {})
+          if int(run.get("worker_requests", 0)) > 288:
+              raise SystemExit("FAIL: Worker request count exceeded the 288-node budget")
+          if int(report.get("overall", {}).get("checked_nodes", 0)) > 288:
+              raise SystemExit("FAIL: checked nodes exceeded the 288-node budget")
+
+          # This refresh does not call IP-API. The scanner may create a future lookup
+          # target list as a side effect of diagnostic mode; remove it from this run.
+          targets_path.unlink(missing_ok=True)
+
+          # No tracked or untracked public/ output may be modified by this workflow.
+          status = subprocess.run(
+              ["git", "status", "--porcelain", "--", "public"],
+              check=True, capture_output=True, text=True
+          ).stdout.strip()
+          if status:
+              raise SystemExit("FAIL: public/ was modified")
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              counts = report.get("overall", {})
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write("## GATE-R2 diagnostic-only refresh\n\n")
+                  handle.write(f"- Checked nodes: {counts.get('checked_nodes', 0)}\n")
+                  handle.write(f"- Successful nodes: {counts.get('successful_nodes', 0)}\n")
+                  handle.write(f"- Target-country successful node records: {counts.get('target_country_success_nodes', 0)}\n")
+                  handle.write(f"- Unique target-country exit IPs: {counts.get('target_country_unique_exit_ips', 0)}\n")
+                  handle.write(f"- Worker requests: {run.get('worker_requests', 0)} (hard budget: 288)\n")
+                  handle.write("- Export hard ceiling: 1,500 ms, unchanged\n")
+                  handle.write("- IP-API: NOT CALLED\n")
+                  handle.write("- Subscription publication: NOT RUN\n")
+                  handle.write("- GitHub Pages deployment: NOT RUN\n")
+                  handle.write("- Cloudflare Worker deployment: NOT TOUCHED\n")
+                  handle.write("- public/: unchanged\n")
+          print("PASS: bounded diagnostic-only scan; no IP-API; no publication or deployment.")
+          print(json.dumps(report.get("overall", {}), ensure_ascii=False, indent=2))
+          PY
+
+      - name: Upload only aggregated diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-r2-diagnostic-refresh-20261218
+          path: |
+            diagnostics/exit-diagnostics.json
+            diagnostics/exit-diagnostics.md
+          retention-days: 7
+          if-no-files-found: warn
