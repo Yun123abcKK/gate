@@ -1257,7 +1257,7 @@ def summarize_lookup_warnings(results: list[dict[str, Any]]) -> dict[str, int]:
         elif "timeout" in lowered or "超时" in warning:
             reason = "IPLocate timeout"
         elif "http " in lowered:
-            match = re.search(r"HTTP\\s+(\\d{3})", warning, re.I)
+            match = re.search(r"HTTP\s+(\d{3})", warning, re.I)
             reason = f"IPLocate HTTP {match.group(1)}" if match else "IPLocate HTTP error"
         elif "网络错误" in warning or "network error" in lowered:
             reason = "IPLocate network error"
