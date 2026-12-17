@@ -1,11 +1,17 @@
 name: GATE-R2 IP-API One-Shot Cross-check (No Publish)
 
+# The Owner-approved one-shot run completed on 2026-12-17.
+# No automatic push trigger remains. A future run requires a separate Owner approval
+# and an explicit workflow_dispatch confirmation.
+
 on:
-  push:
-    branches:
-      - candidate/region-filter-mobile-2relay-r1-20261217
-    paths:
-      - ".github/workflows/ip-api-crosscheck.yml"
+  workflow_dispatch:
+    inputs:
+      confirm_one_shot:
+        description: "Explicitly confirm a separately approved new diagnostic scan"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +22,7 @@ concurrency:
 
 jobs:
   crosscheck:
+    if: ${{ inputs.confirm_one_shot == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -134,15 +141,15 @@ jobs:
           print("PASS: one batch only; diagnostic-only; 1500ms policy unchanged; no publication/deployment.")
           print(json.dumps(crosscheck.get("counts", {}), ensure_ascii=False, indent=2))
           with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
-              handle.write("## IP-API one-shot cross-check\n\n")
-              handle.write(f"- Queried public exit IPs: {crosscheck['request']['target_ip_count']}\n")
-              handle.write("- IP-API requests: exactly one batch\n")
-              handle.write("- Transport: HTTP (not encrypted); no credentials or SSTP URLs sent\n")
-              handle.write("- Free endpoint use: non-commercial testing only\n")
-              handle.write("- Residential status: not inferred from mobile=false and hosting=false\n")
-              handle.write("- 1,500 ms export ceiling: unchanged\n")
-              handle.write("- Subscription publication / Pages deployment: NOT RUN\n")
-              handle.write("- Cloudflare Worker deployment: NOT TOUCHED\n")
+              handle.write("## IP-API one-shot cross-check\\n\\n")
+              handle.write(f"- Queried public exit IPs: {crosscheck['request']['target_ip_count']}\\n")
+              handle.write("- IP-API requests: exactly one batch\\n")
+              handle.write("- Transport: HTTP (not encrypted); no credentials or SSTP URLs sent\\n")
+              handle.write("- Free endpoint use: non-commercial testing only\\n")
+              handle.write("- Residential status: not inferred from mobile=false and hosting=false\\n")
+              handle.write("- 1,500 ms export ceiling: unchanged\\n")
+              handle.write("- Subscription publication / Pages deployment: NOT RUN\\n")
+              handle.write("- Cloudflare Worker deployment: NOT TOUCHED\\n")
           PY
 
       - name: Upload diagnostic evidence (no deployment)
