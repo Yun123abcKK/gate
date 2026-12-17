@@ -7,7 +7,7 @@ Add a separate, provider-neutral test pipeline before creating URnetwork, Windsc
 ## Existing production boundary
 
 - .github/workflows/check.yml remains the existing VPN Gate workflow. Its schedule, Cloudflare Worker calls, GitHub Pages publication, and current subscription are not changed by this feature.
-- GATE-R2 remains in its existing Draft PR. This change does not merge it, alter its branch, deploy a Worker, or publish a subscription.
+- GATE-R2 remains in its existing Draft PR. This change does not merge it, alter its branch, deploy a Worker, or publish a subscription. PR #2's current candidate hard export latency ceiling is 1500 ms; it remains Draft and requires separate Owner approval before any merge.
 - .github/workflows/provider-lab.yml is a separate manual/PR validation workflow. It has read-only repository permissions and does not use provider secrets.
 
 ## Current test policy
@@ -17,7 +17,7 @@ The simulation mirrors the current GATE-R2 candidate policy:
 - Exit country allowlist: HK, JP, SG, US.
 - Residential first; mobile is allowed as a supplement.
 - Datacenter and unknown network types are excluded.
-- Export latency ceiling: 6000 ms. The existing 1500 ms FAST_LATENCY_MS value is a fast-node classification threshold, not this export ceiling.
+- Hard export latency ceiling: 1500 ms. The boundary is inclusive (1500 ms accepted; 1501 ms rejected). Diagnostic thresholds never change export eligibility.
 - At least two different relay hostnames are required for each accepted candidate. Two ports on the same hostname count as one relay.
 - Per country: up to 8 residential and 4 mobile candidates.
 
@@ -49,8 +49,9 @@ The fixture records are synthetic and are not real VPN nodes, real IP addresses,
 ## Next stages
 
 1. Finish and verify the offline workflow.
-2. Create provider accounts only after the user is ready.
-3. Review official terms and integration documentation for one provider at a time.
-4. Implement the provider adapter and secret handling without putting credentials in source, logs, or artifacts.
-5. Run a no-publish live test and inspect the actual exit IP, ASN, network type, country, latency, stability, and two relay hostnames.
-6. Obtain explicit approval before any production subscription or Worker change.
+2. Verify the existing EdgeTunnel `/admin/check` runtime before creating provider accounts. The current source expects `request.fetcher.connect`, which must be confirmed in the deployed Worker.
+3. Create provider accounts only after the user is ready.
+4. Review official terms and integration documentation for one provider at a time.
+5. Implement the provider adapter and secret handling without putting credentials in source, logs, or artifacts.
+6. Run a no-publish live test and inspect the actual exit IP, ASN, network type, country, latency, stability, and two relay hostnames.
+7. Obtain explicit approval before any production subscription or Worker change.
