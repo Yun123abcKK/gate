@@ -139,3 +139,46 @@ Recommended staged design:
 - EdgeTunnel upstream source: https://github.com/cmliu/edgetunnel/blob/fc736822f42c8fe3ce400ae6c638471fdcf459c6/_worker.js
 - Cloudflare Request API: https://developers.cloudflare.com/workers/runtime-apis/request/
 - Cloudflare Worker protocols and outbound TCP: https://developers.cloudflare.com/workers/reference/protocols/
+
+
+## 6. Cloudflare live inventory — read-only verification on 2026-12-18
+
+The connected Cloudflare account was inspected read-only. No Worker, Pages, KV, secret, route, or deployment was changed.
+
+### Pages project 541001
+
+- Project name: 541001.
+- Production branch metadata: main.
+- Custom domain 541001.xyz: active.
+- Latest production deployment: 29737789-ad8f-4024-b90e-c92cbeb30b3e.
+- Deployment created: 2026-12-16T16:46:59Z; deployment stage: success.
+- Deployment trigger: ad_hoc.
+- Deployment metadata has an empty commit hash and no Git source configuration was returned.
+- The Pages deployment API did not provide a verifiable source bundle hash. Its functions metadata was null; this alone does not prove that no advanced-mode _worker.js was bundled.
+
+**Consequence:** the Pages project and domain are confirmed active, but the exact deployed source bytes are not proven to match the archived EdgeTunnel source. Do not claim source-to-deployment parity from the version label alone.
+
+### Standalone Worker check-socks5-test
+
+- Cloudflare lists one standalone Worker script: check-socks5-test.
+- Latest deployment source: quick_editor, created 2026-12-17T13:46:20Z, 100% traffic.
+- Its read-only source inspection found a /check route, but no admin/check route and no request.fetcher.connect implementation.
+- It has bindings named IPLOCATE_API_KEY (secret_text) and IPLOCATE_CACHE (KV namespace). Secret values were not read or printed.
+
+**Consequence:** check-socks5-test is the Gate probe Worker and must not be mistaken for the EdgeTunnel admin/check runtime.
+
+### Archived EdgeTunnel source candidate
+
+The conversation archive contains Pages v2.1.20261215150914.zip and a separately packaged upgrade ZIP. Their _worker.js files are byte-identical:
+
+- Version marker: 2026-12-15 15:09:14.
+- _worker.js SHA256: 5e98830ced61242619b5b2d279c7da203fff7a28c713488dcea2d96188f76411.
+- The source contains an admin/check route and a helper that expects request.fetcher.connect.
+
+These hashes identify the archived candidate source only; they do not prove that the active Pages deployment contains those exact bytes.
+
+### Required next gate
+
+Before creating URnetwork credentials or changing any production resource, manually preflight the existing EdgeTunnel admin/check route with one known-good SSTP endpoint. Record only a redacted JSON response. Do not paste the full proxy URL, username/password, admin cookie, or token into chat.
+
+Pass requires success=true, a public exit IP/location, and a finite response time. If the route reports request.fetcher.connect unavailable, TCP Loop detected, or another transport failure, stop and resolve the runtime path first. Do not deploy a replacement Worker or Pages bundle as part of this preflight.
