@@ -1,0 +1,141 @@
+# Provider integration research and safe test plan
+
+Research date: 2026-12-18
+
+## Scope and non-goals
+
+This is a test-only integration plan for the existing EdgeTunnel + GitHub Actions + Cloudflare resources. It does not create accounts, read credentials, call provider APIs, change the production Worker/Pages, publish a new subscription, add a server, or merge GATE-R2.
+
+Existing resources to preserve:
+
+- EdgeTunnel Pages/project: \`541001\`, custom domain \`541001.xyz\`, KV \`541001\`.
+- Existing EdgeTunnel Worker deployment: version shown by the user as \`v2.1.20261215150914\`.
+- Existing Gate repository: \`Yun123abcKK/gate\`.
+- Existing Gate probe Worker: \`check-socks5-test.ganlouta.workers.dev\`; the Gate workflow calls its \`/check?sstp=vpn:vpn@\` route.
+- Existing GitHub Actions secret: \`DOMAIN\`.
+- Existing GATE-R2 PR #2 stays Draft and must not be merged until its policy discrepancies are corrected.
+
+## 1. EdgeTunnel integration is present in upstream source, but the deployed runtime still needs a live check
+
+The upstream \`cmliu/edgetunnel\` \`_worker.js\` source at commit \`fc736822f42c8fe3ce400ae6c638471fdcf459c6\` contains:
+
+1. An authenticated \`/admin/check\` route. It accepts one of \`socks5\`, \`http\`, \`https\`, \`turn\`, or \`sstp\` as a query parameter.
+2. The check opens a tunnel to \`cloudflare.com:443\`, requests \`/cdn-cgi/trace\`, and returns JSON with \`success\`, \`proxy\`, \`ip\`, \`loc\`, and \`responseTime\`.
+3. The route calls \`request.fetcher.connect(options)\` through a helper. If \`request.fetcher.connect\` is absent, the helper throws \`request.fetcher.connect unavailable\`.
+4. The subscription parser recognizes a remark suffix such as \`$https://host:port\` (as well as \`$sstp://...\`) and converts it into an EdgeTunnel \`/video/\` chained-proxy path.
+
+The user's screenshot version string matches the source's \`Version = '2026-12-15 15:09:14'\` marker. This is strong source correspondence, not proof that the deployed runtime successfully executes the route.
+
+**Runtime concern:** Cloudflare's standard Request documentation lists the supported incoming Request extensions, but does not document a \`request.fetcher\` property. Cloudflare documents outbound TCP through \`connect()\` from \`cloudflare:sockets\`. Therefore, do not assume \`request.fetcher.connect\` works merely because it exists in upstream source. The deployed \`/admin/check\` route must be tested first.
+
+The \`/admin/check\` response reports exit IP, country/colo code and response time; it does not itself report ASN, ISP, residential/mobile classification. Those require a separate IP-intelligence step.
+
+### Required EdgeTunnel preflight
+
+1. Sign in to the existing \`https://541001.xyz/admin\` page in the user's browser.
+2. Use one currently known-good SSTP endpoint from the existing Gate subscription against \`/admin/check?sstp=...\`.
+3. Record the returned JSON without sharing any admin password or session cookie.
+4. Pass only if \`success=true\`, the returned IP/location are present, and response time is finite.
+5. If the response says \`request.fetcher.connect unavailable\`, stop. Do not register providers or change the production Worker while the transport path is unresolved.
+
+The existing Gate \`/check?sstp=...\` test is a different Worker path and does not prove that EdgeTunnel's \`request.fetcher.connect\` route works.
+
+## 2. URnetwork: best fit for a hosted HTTPS upstream, with strict free-plan limits
+
+Official URnetwork documentation describes hosted HTTPS proxies that can be used by ordinary HTTP clients such as curl, Python requests, and Node. The HTTPS proxy URL is of the form:
+
+\`https://<token>.<host>:<port>\`
+
+The token is embedded in the hostname and is the proxy credential. Anyone with the URL can use the proxy and consume the account's data. Removing the proxy invalidates the token.
+
+Current free-plan facts documented by URnetwork:
+
+- 30 GiB of data per day.
+- One active hosted proxy.
+- Five new proxy creations per minute.
+- HTTPS hosted proxies are available on every plan.
+- SOCKS5 and WireGuard are Pro features.
+- Unique-exit IP and residential-only exit selection are Pro features.
+
+Consequences for this project:
+
+- Use HTTPS only; do not build the free adapter around SOCKS5 or WireGuard.
+- The free plan's one-active-proxy limit means country tests must be sequential: create/select one country, test it, remove that client, then test the next country. Do not promise four simultaneous country proxies.
+- A free hosted proxy is not guaranteed to be residential-only. URnetwork describes the provider network as mostly home connections, but the free plan does not expose the Pro residential-only exit lock or unique-exit feature. Measure the actual exit IP/ASN and classify it; never label every URnetwork exit as residential.
+- The location list is dynamic. After account setup, query provider locations and select the exact country-level result; do not assume HK, JP, SG and US all have active providers at test time.
+
+Official API path:
+
+1. A signed-in user creates a short-lived auth code or an API key.
+2. The auth code is short-lived and limited-use; the JWT returned by it expires with the session that created the code.
+3. For ongoing GitHub automation, prefer a revocable long-lived API key beginning \`urn_\`, created through the official account API. Store it only as a GitHub Actions secret such as \`URNETWORK_API_KEY\`.
+4. Find a country-level location with \`POST /network/find-provider-locations\`.
+5. Create the hosted proxy with \`POST /network/auth-client\`, using \`proxy_config\` and \`initial_device_state.location.connect_location_id.location_id\`.
+6. Keep the returned \`client_id\` for cleanup. Remove it through \`POST /network/remove-client\` when the test finishes.
+
+The API may return HTTP 200 with an \`error\` object for plan limits; the adapter must inspect the JSON body and must not retry a plan-limit error in a loop.
+
+**Credential and publication rule:** Never commit the proxy URL, token, API key or auth code. Never write a URnetwork URL into the public GitHub Pages \`nodes.txt\` or a public Actions artifact. The EdgeTunnel \`/video/\` path encoder in upstream source is XOR plus Base64 obfuscation, not cryptographic encryption; it does not make a raw URL safe to publish in a public source subscription. Use a short-lived proxy for the manual EdgeTunnel test and revoke it afterward.
+
+For a direct GitHub-runner probe, \`lock_caller_ip\` can restrict a temporary proxy to the runner's caller IP. That restriction is not appropriate if the subsequent probe is performed from the Cloudflare EdgeTunnel Worker instead, because that request originates from a different network. Choose one test path and do not silently mix the two.
+
+## 3. Windscribe: useful secondary egress test, not a hosted residential node
+
+Windscribe's current official free-plan information states:
+
+- 2 GB per month without email confirmation.
+- 10 GB per month after confirming an email address.
+- Ten free countries, including Hong Kong and the United States; the published list does not include Japan or Singapore.
+- The free plan can use the Linux CLI.
+
+Windscribe provides a Linux CLI-only build for headless machines. The supported commands include \`windscribe-cli login\`, \`connect\`, \`status\`, and \`locations\`. Its Linux CLI configuration supports a local proxy-sharing gateway with HTTP or SOCKS mode and a \`ShareProxyGatewayWhileConnected\` switch. Authentication is enabled by default in current configuration.
+
+Important limitations:
+
+- The proxy gateway is a local service bound to the machine's primary interface IPv4 address, not a provider-hosted proxy endpoint.
+- A GitHub-hosted runner is temporary; a gateway started there exists only during that job and is not a stable public EdgeTunnel upstream.
+- CLI login can require 2FA or a CAPTCHA. The official CLI guidance says a CAPTCHA requires a terminal; an unattended runner must stop rather than loop or attempt to bypass it.
+- Recent public issue #274 reported SOCKS proxy-gateway problems in a Linux VM/LXC setup, with HTTP working in the reporter's test. This is one report, not proof that SOCKS always fails. Test HTTP first if/when an account exists.
+- Windscribe free exits should be classified from measured IP/ASN data. Do not assume they are residential or mobile.
+
+Conclusion: keep Windscribe as an optional secondary provider for controlled CLI egress tests. Do not count it as a stable residential source or publish its local gateway as a node.
+
+## 4. Output compatibility and architecture
+
+The current Gate \`nodes.txt\` format is SSTP-oriented. EdgeTunnel's upstream subscription parser can interpret a \`$https://...\` chain suffix, so the protocol family is compatible at the EdgeTunnel parser layer. However:
+
+- The public Gate Pages subscription must not carry a live URnetwork token.
+- The EdgeTunnel source-level parser support is not a live runtime pass.
+- The EdgeTunnel admin check provides connectivity/IP/location/latency, while ASN and residential/mobile classification need a separate IP-intelligence source.
+- The current Gate probe Worker is already used for SSTP checks; do not assume its existing \`/check\` route accepts URnetwork HTTPS URLs.
+
+Recommended staged design:
+
+1. **Preflight:** verify existing EdgeTunnel \`/admin/check\` with an existing SSTP node. No provider account, code change, or deployment.
+2. **URnetwork manual proof:** after the user creates an account, create one temporary HTTPS proxy for one country, test it through EdgeTunnel \`/admin/check?https=...\`, record the redacted result, and remove the proxy.
+3. **URnetwork automation:** only after the manual proof passes, implement a GitHub Actions adapter using \`URNETWORK_API_KEY\`, a country-level location lookup, one active HTTPS proxy at a time, IP/ASN classification, and guaranteed cleanup. No token in logs or artifacts.
+4. **Windscribe proof:** after a separate user decision to create an account, test the headless CLI and authenticated HTTP proxy gateway in an isolated job. Treat it as test-only egress, not a persistent public node.
+5. **Other free providers:** add only when they have a documented, automatable protocol compatible with EdgeTunnel and a sustainable free allowance. Keep residential/mobile/datacenter/unknown classification based on observed exit data.
+
+## 5. Frozen boundaries
+
+- No new VPS, Oracle VM, server, Worker, or Pages project.
+- Do not change the existing EdgeTunnel production Worker, Pages project, KV, or old subscription.
+- Do not merge GATE-R2 PR #2.
+- Do not rebuild \`tcp-socket-probe\`.
+- Do not publish provider credentials or a provider proxy URL.
+- Any production Worker, Pages, subscription, or main-branch policy change requires separate explicit approval.
+
+## Sources
+
+- URnetwork hosted proxies: https://ur.io/docs/hosted-proxies
+- URnetwork plans: https://ur.io/products
+- URnetwork developer/API skill: https://github.com/urnetwork/skill/blob/main/SKILL.md
+- URnetwork API specification: https://github.com/urnetwork/connect/blob/main/api/bringyour.yml
+- Windscribe free plan: https://windscribe.com/features/use-for-free
+- Windscribe Linux headless CLI: https://windscribe.com/knowledge-base/articles/how-to-use-windscribe-on-linux-cli-and-headless
+- Windscribe Linux CLI configuration: https://github.com/Windscribe/Desktop-App/wiki/Linux-CLI-configuration-file-reference
+- Windscribe proxy-gateway issue #274: https://github.com/Windscribe/Desktop-App/issues/274
+- EdgeTunnel upstream source: https://github.com/cmliu/edgetunnel/blob/fc736822f42c8fe3ce400ae6c638471fdcf459c6/_worker.js
+- Cloudflare Request API: https://developers.cloudflare.com/workers/runtime-apis/request/
+- Cloudflare Worker protocols and outbound TCP: https://developers.cloudflare.com/workers/reference/protocols/
