@@ -845,10 +845,8 @@ def classify_network(
         return "datacenter"
     if mobile_flag is True:
         return "mobile"
-    if mobile_flag is None and upper and any(
-        keyword in upper for keyword in MOBILE_ORG_KEYWORDS
-    ):
-        return "mobile"
+    # Carrier/ASN names identify an operator, not necessarily a mobile access IP.
+    # Without an explicit per-IP mobile flag, keep the result unknown for review.
 
     # company.type describes the specific IP range and takes precedence over ASN-wide type.
     effective_type = company_kind if company_kind not in {"", "unknown"} else asn_kind
@@ -931,6 +929,7 @@ def _check_once(
             asn_org = str(asn.get("org") or asn.get("name") or "").strip()
             company_name = str(company.get("name") or "").strip()
             org = company_name or asn_org
+            org_evidence = " ".join(value for value in (company_name, asn_org) if value)
             asn_type = asn.get("type")
             company_type = company.get("type")
             result["exit"] = {
@@ -949,7 +948,7 @@ def _check_once(
                 "is_mobile": exit_info.get("is_mobile"),
             }
             network_type = classify_network(
-                org,
+                org_evidence or org,
                 exit_info.get("is_datacenter"),
                 exit_info.get("is_mobile"),
                 asn_type=asn_type,
