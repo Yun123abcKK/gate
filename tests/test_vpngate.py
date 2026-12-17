@@ -789,3 +789,118 @@ def test_atomic_write_text(tmp_path):
     vpngate.atomic_write_text(str(target), "line1\nline2\n")
     assert target.read_text(encoding="utf-8") == "line1\nline2\n"
     assert list(target.parent.glob("*.tmp-*")) == []
+
+
+def test_build_exit_diagnostics_reports_thresholds_and_provider_evidence():
+    results = [
+        {
+            "success": True,
+            "network_type": "residential",
+            "latency_ms": 1400,
+            "exit": {
+                "ip": "203.0.113.10",
+                "country_code": "HK",
+                "company_name": "JCOM Co., Ltd.",
+                "asn_org": "JCOM Co., Ltd.",
+                "company_type": "isp",
+                "asn_type": "isp",
+                "is_mobile": False,
+                "is_datacenter": False,
+            },
+        },
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 1800,
+            "exit": {
+                "ip": "198.51.100.20",
+                "country_code": "JP",
+                "company_name": "So-net Service",
+                "asn_org": "NTT DOCOMO Business",
+                "company_type": "isp",
+                "asn_type": "isp",
+                "is_mobile": None,
+                "is_datacenter": False,
+            },
+        },
+        {
+            "success": True,
+            "network_type": "unknown",
+            "latency_ms": 2400,
+            "exit": {
+                "ip": "198.51.100.20",
+                "country_code": "JP",
+                "company_name": "So-net Service",
+                "asn_org": "NTT DOCOMO Business",
+                "company_type": "isp",
+                "asn_type": "isp",
+                "is_mobile": None,
+                "is_datacenter": False,
+            },
+        },
+        {
+            "success": True,
+            "network_type": "mobile",
+            "latency_ms": 2501,
+            "exit": {
+                "ip": "198.51.100.21",
+                "country_code": "JP",
+                "company_name": "NTT DOCOMO,INC.",
+                "asn_org": "NTT DOCOMO",
+                "company_type": "isp",
+                "asn_type": "isp",
+                "is_mobile": True,
+                "is_datacenter": False,
+            },
+        },
+        {
+            "success": True,
+            "network_type": "residential",
+            "latency_ms": 500,
+            "exit": {
+                "ip": "192.0.2.30",
+                "country_code": "KR",
+                "company_name": "Korea ISP",
+                "asn_org": "Korea ISP",
+            },
+        },
+        {"success": False, "network_type": "unknown", "latency_ms": None, "exit": None},
+    ]
+
+    report = vpngate.build_exit_diagnostics(results)
+
+    assert report["mode"] == "diagnostic_only"
+    assert report["thresholds_ms"] == [1500, 2000, 2500]
+    assert report["export_policy"]["hard_max_latency_ms"] == 1500
+    assert report["export_policy"]["latency_relaxation"] == "NOT_AUTHORIZED"
+    assert report["overall"]["target_country_success_nodes"] == 4
+    assert report["overall"]["target_country_unique_exit_ips"] == 3
+    assert report["target_country_summary"]["JP"]["network_types"]["unknown"] == 2
+    assert report["threshold_counts"]["1500"]["HK"]["residential"]["nodes"] == 1
+    assert report["threshold_counts"]["1500"]["JP"]["unknown"]["nodes"] == 0
+    assert report["threshold_counts"]["2000"]["JP"]["unknown"]["nodes"] == 1
+    assert report["threshold_counts"]["2500"]["JP"]["unknown"]["nodes"] == 2
+    assert report["threshold_counts"]["2500"]["JP"]["unknown"]["unique_exit_ips"] == 1
+    assert any(
+        item["company_name"] == "So-net Service"
+        and item["asn_org"] == "NTT DOCOMO Business"
+        for item in report["organizations"]
+    )
+    assert any(
+        item["flag"] == "mobile_keyword_not_reflected_in_classification"
+        and item["asn_org"] == "NTT DOCOMO Business"
+        for item in report["review_flags"]
+    )
+
+
+def test_write_exit_diagnostics_creates_json_and_markdown_without_public_files(tmp_path):
+    report = vpngate.build_exit_diagnostics([])
+    json_path, markdown_path = vpngate.write_exit_diagnostics(
+        report, str(tmp_path / "diagnostics")
+    )
+
+    assert (tmp_path / "diagnostics" / "exit-diagnostics.json").exists()
+    assert (tmp_path / "diagnostics" / "exit-diagnostics.md").exists()
+    assert "1,500 ms (unchanged)" in open(markdown_path, encoding="utf-8").read()
+    assert not (tmp_path / "public").exists()
+    assert json_path.endswith("exit-diagnostics.json")
