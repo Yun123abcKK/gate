@@ -602,7 +602,7 @@ def test_enforce_min_success_ratio_rejects_low_quality_run():
 
 
 def test_config_rejects_empty_or_out_of_scope_country_allowlist(monkeypatch):
-    monkeypatch.setenv("CHECK_WORKER", "worker.example.com")
+    monkeypatch.setenv("CHECK_WORKER", "worker.invalid")
     monkeypatch.setenv("ALLOWED_COUNTRIES", "")
     with pytest.raises(ConfigError, match="ALLOWED_COUNTRIES"):
         vpngate.Config.load()
@@ -613,7 +613,7 @@ def test_config_rejects_empty_or_out_of_scope_country_allowlist(monkeypatch):
 
 
 def test_config_rejects_datacenter_or_unknown_export_types(monkeypatch):
-    monkeypatch.setenv("CHECK_WORKER", "worker.example.com")
+    monkeypatch.setenv("CHECK_WORKER", "worker.invalid")
     monkeypatch.setenv("ALLOWED_NETWORK_TYPES", "residential,datacenter")
     with pytest.raises(ConfigError, match="ALLOWED_NETWORK_TYPES"):
         vpngate.Config.load()
