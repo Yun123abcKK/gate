@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import base64
 import csv
-import ipaddress
 import io
+import ipaddress
 import json
 import math
 import os
