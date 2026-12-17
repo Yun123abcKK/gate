@@ -1080,6 +1080,16 @@ def check_all(
 
     if stop_event.is_set():
         log("CLOUDFLARE WORKER", "检测到 HTTP 429 限流，已自动熔断剩余检测以保护免费额度")
+
+    # Completion order is nondeterministic under concurrency. Restore the input
+    # priority order so equal-latency results cannot reorder subscription output.
+    node_order = {(node.host, node.port): index for index, node in enumerate(nodes)}
+    results.sort(
+        key=lambda item: node_order.get(
+            (str(item.get("host") or ""), int(item.get("port") or 0)),
+            len(node_order),
+        )
+    )
     return results, timed_out
 
 
