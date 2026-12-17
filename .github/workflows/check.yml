@@ -70,7 +70,7 @@ jobs:
           ALLOWED_NETWORK_TYPES: 'residential,mobile'
           MAX_RESIDENTIAL_PER_COUNTRY: '8'
           MAX_MOBILE_PER_COUNTRY: '4'
-          MAX_EXPORT_LATENCY_MS: '1500'
+          MAX_EXPORT_LATENCY_MS: '6000'
           MIN_SUCCESS_RATIO: '0.10'
         run: python vpngate.py
 
