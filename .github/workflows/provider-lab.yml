@@ -3,7 +3,7 @@ name: Provider Lab Offline Simulation
 on:
   push:
     branches:
-      - feature/provider-lab-offline-20261217
+      - main
     paths:
       - ".github/workflows/provider-lab.yml"
       - "provider_lab/**"
