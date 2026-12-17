@@ -9,6 +9,7 @@ on:
       - "provider_lab/**"
       - "tests/test_provider_lab.py"
       - "docs/provider-lab.md"
+      - "docs/provider-integration-research.md"
   pull_request:
     branches:
       - main
