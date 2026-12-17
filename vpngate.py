@@ -419,7 +419,7 @@ class Config:
             raise ConfigError("MAX_EXPORT_LATENCY_MS必须在1到1500之间，不能关闭或放宽硬限制")
         allowed_countries = {str(code).strip().upper() for code in self.allowed_countries}
         if not allowed_countries or not allowed_countries.issubset(EXPORT_COUNTRY_ALLOWLIST):
-            raise ConfigError("ALLOWED_COUNTRIES必须只包含HK、JP、SG、US")
+            raise ConfigError("国家白名单为空或包含非HK/JP/SG/US地区（ALLOWED_COUNTRIES）")
         allowed_types = {str(kind).strip().lower() for kind in self.allowed_network_types}
         if "residential" not in allowed_types or not allowed_types.issubset(EXPORT_NETWORK_ALLOWLIST):
             raise ConfigError("ALLOWED_NETWORK_TYPES必须包含residential，且只能允许residential/mobile")
