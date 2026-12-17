@@ -1,0 +1,74 @@
+name: Provider Lab Offline Simulation
+
+on:
+  push:
+    branches:
+      - feature/provider-lab-offline-20261217
+    paths:
+      - ".github/workflows/provider-lab.yml"
+      - "provider_lab/**"
+      - "tests/test_provider_lab.py"
+      - "docs/provider-lab.md"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/provider-lab.yml"
+      - "provider_lab/**"
+      - "tests/test_provider_lab.py"
+      - "docs/provider-lab.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-lab-offline
+  cancel-in-progress: false
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install test tools
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Lint provider lab
+        run: ruff check provider_lab tests/test_provider_lab.py
+
+      - name: Test provider lab
+        run: pytest -q tests/test_provider_lab.py
+
+      - name: Run offline simulation
+        run: python -m provider_lab --mode simulate --output provider-lab-report.json
+
+      - name: Verify no external side effects
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("provider-lab-report.json").read_text(encoding="utf-8"))
+          assert report["mode"] == "offline_simulation"
+          assert report["summary"]["accepted"] == 3
+          assert all(value is False for value in report["safety"].values())
+          print("PASS: simulation made no network requests and changed no production resources")
+          PY
+
+      - name: Upload simulation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: provider-lab-offline-report
+          path: provider-lab-report.json
+          retention-days: 7
+          if-no-files-found: error
