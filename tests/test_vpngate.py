@@ -931,7 +931,7 @@ def test_build_ip_api_targets_deduplicates_only_public_target_country_ips():
             "success": True,
             "network_type": "unknown",
             "latency_ms": 900,
-            "exit": {"ip": "1.1.1.1", "country_code": "KR"},
+            "exit": {"ip": "1.1.1.1", "country_code": "SG"},
         },
         {
             "success": True,
