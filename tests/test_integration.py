@@ -42,7 +42,8 @@ CHECK_OK = {
         "country_code": "JP",
         "city": "Tokyo",
         "continent": "AS",
-        "asn": {"asn": 1234, "name": "NTT", "org": "NTT EAST"},
+        "asn": {"asn": 1234, "name": "NTT", "org": "NTT EAST", "type": "isp"},
+        "company": {"name": "NTT EAST", "type": "isp"},
         "is_datacenter": False,
     },
 }
@@ -129,6 +130,8 @@ def test_main_generates_all_artifacts(server, monkeypatch, tmp_path):
     assert data["stats"]["success"] == 1
     assert data["countries"]["JP"]["count"] == 1
     assert data["countries"]["JP"]["nodes"][0]["residential"] == "residential"
+    assert data["countries"]["JP"]["nodes"][0]["exit"]["company_type"] == "isp"
+    assert data["countries"]["JP"]["nodes"][0]["exit"]["asn_type"] == "isp"
     assert data["worker_host"].startswith("127.0.0.1")
 
     nodes_text = (tmp_path / "public" / "nodes.txt").read_text(encoding="utf-8")

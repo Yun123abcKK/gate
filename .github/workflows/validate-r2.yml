@@ -62,7 +62,7 @@ jobs:
           ALLOWED_NETWORK_TYPES: "residential,mobile"
           MAX_RESIDENTIAL_PER_COUNTRY: "8"
           MAX_MOBILE_PER_COUNTRY: "4"
-          MAX_EXPORT_LATENCY_MS: "6000"
+          MAX_EXPORT_LATENCY_MS: "1500"
           MIN_SUCCESS_RATIO: "0.10"
           PUBLIC_DIR: "public"
         run: python vpngate.py
@@ -138,7 +138,7 @@ jobs:
                   raise SystemExit(f"FAIL: forbidden network type exported: {kind}")
               if norm_bool(exit_info.get("is_datacenter")) is True:
                   raise SystemExit("FAIL: Worker-marked datacenter node was exported")
-              if not math.isfinite(latency) or latency < 0 or latency > 6000:
+              if not math.isfinite(latency) or latency < 0 or latency > 1500:
                   raise SystemExit(f"FAIL: invalid or over-limit latency: {latency}")
               if norm_bool(exit_info.get("is_mobile")) is True and kind != "mobile":
                   raise SystemExit("FAIL: Worker mobile flag was not reflected in network_type")

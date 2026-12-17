@@ -131,11 +131,12 @@ DATA_CENTER_ORG_KEYWORDS = [
 ]
 
 RESIDENTIAL_ORG_KEYWORDS = [
-    "NTT EAST", "NTT WEST", "NTT COMMUNICATIONS", "NTT BROADBAND", "KDDI",
-    "SOFTBANK", "AU COMMUNICATIONS", "J:COM", "JCOM", "OCN", "BIGLOBE",
-    "IIJ", "SEIKO", "CLEVER-NET", "AT&T", "COMCAST", "XFINITY", "VERIZON",
-    "TELUS", "ROGERS", "BELL CANADA", "VODAFONE", "ORANGE", "DEUTSCHE TELEKOM",
-    "BREEZE", "TIM S.P.A", "LIBERO", "FASTWEB", "FREE FRANCE", "BT OPEN",
+    # Fixed-line / home-broadband providers; ambiguous nationwide telcos are excluded.
+    "NTT EAST", "NTT WEST", "NTT BROADBAND", "J:COM", "JCOM", "OCN", "BIGLOBE", "IIJ",
+    "COMCAST", "XFINITY", "CHARTER COMMUNICATIONS", "SPECTRUM", "COX COMMUNICATIONS",
+    "FRONTIER COMMUNICATIONS", "CENTURYLINK", "LUMEN",
+    "HKBN", "HONG KONG BROADBAND", "PCCW", "HKT", "HGC",
+    "MYREPUBLIC", "VIEWQWEST", "SINGTEL BROADBAND", "STARHUB BROADBAND",
 ]
 
 MOBILE_ORG_KEYWORDS = [
@@ -151,6 +152,12 @@ MOBILE_ORG_KEYWORDS = [
 
 EXPORT_COUNTRY_ALLOWLIST = frozenset({"HK", "JP", "SG", "US"})
 EXPORT_NETWORK_ALLOWLIST = frozenset({"residential", "mobile"})
+
+# Owner-approved hard limits, enforced in config and export code.
+OWNER_MAX_EXPORT_LATENCY_MS = 1500
+OWNER_MAX_RESIDENTIAL_PER_COUNTRY = 8
+OWNER_MAX_MOBILE_PER_COUNTRY = 4
+OWNER_RELAY_COPIES_PER_EXIT = 2
 
 COUNTRY_ZH = {
     "JP": "日本", "KR": "韩国", "US": "美国", "CA": "加拿大", "RU": "俄罗斯",
@@ -391,15 +398,31 @@ class Config:
     max_datacenter_per_country: int
     vpngate_extra_mirrors: tuple[str, ...] = DEFAULT_VPNGATE_EXTRA_MIRRORS
     check_retries: int = 0
-    edge_per_node: int = 2
+    edge_per_node: int = OWNER_RELAY_COPIES_PER_EXIT
     fast_latency_ms: int = 1500
     edge_probe_timeout: float = 3.5
     probe_edges: bool = True
     merge_mirror: bool = True
     allowed_countries: tuple[str, ...] = ("HK", "JP", "SG", "US")
     allowed_network_types: tuple[str, ...] = ("residential", "mobile")
-    max_mobile_per_country: int = 4
-    max_export_latency_ms: int = 6000
+    max_mobile_per_country: int = OWNER_MAX_MOBILE_PER_COUNTRY
+    max_export_latency_ms: int = OWNER_MAX_EXPORT_LATENCY_MS
+
+    def __post_init__(self) -> None:
+        if self.edge_per_node != OWNER_RELAY_COPIES_PER_EXIT:
+            raise ConfigError("每个出口必须恰好配置两条不同反代域名")
+        if not 1 <= self.max_residential_per_country <= OWNER_MAX_RESIDENTIAL_PER_COUNTRY:
+            raise ConfigError("每地区住宅节点上限必须在1到8之间")
+        if not 1 <= self.max_mobile_per_country <= OWNER_MAX_MOBILE_PER_COUNTRY:
+            raise ConfigError("每地区移动节点上限必须在1到4之间")
+        if not 1 <= self.max_export_latency_ms <= OWNER_MAX_EXPORT_LATENCY_MS:
+            raise ConfigError("MAX_EXPORT_LATENCY_MS必须在1到1500之间，不能关闭或放宽硬限制")
+        allowed_countries = {str(code).strip().upper() for code in self.allowed_countries}
+        if not allowed_countries or not allowed_countries.issubset(EXPORT_COUNTRY_ALLOWLIST):
+            raise ConfigError("ALLOWED_COUNTRIES必须只包含HK、JP、SG、US")
+        allowed_types = {str(kind).strip().lower() for kind in self.allowed_network_types}
+        if "residential" not in allowed_types or not allowed_types.issubset(EXPORT_NETWORK_ALLOWLIST):
+            raise ConfigError("ALLOWED_NETWORK_TYPES必须包含residential，且只能允许residential/mobile")
 
     @classmethod
     def load(cls) -> "Config":
@@ -461,19 +484,19 @@ class Config:
             optimal_api=os.environ.get("OPTIMAL_API", DEFAULT_OPTIMAL_API),
             nodes_url=derive_nodes_url(),
             min_success_ratio=min_success_ratio,
-            max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 8),
+            max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 8, minimum=1),
             max_datacenter_per_country=_env_int("MAX_DATACENTER_PER_COUNTRY", 30),
             vpngate_extra_mirrors=extra_mirrors,
             check_retries=_env_int("CHECK_RETRIES", 0, minimum=0),
-            edge_per_node=_env_int("EDGE_PER_NODE", 2, minimum=1),
+            edge_per_node=_env_int("EDGE_PER_NODE", OWNER_RELAY_COPIES_PER_EXIT, minimum=1),
             fast_latency_ms=_env_int("FAST_LATENCY_MS", 1500, minimum=0),
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
             probe_edges=_env_bool("PROBE_EDGES", True),
             merge_mirror=_env_bool("MERGE_MIRROR", True),
             allowed_countries=allowed_countries,
             allowed_network_types=allowed_network_types,
-            max_mobile_per_country=_env_int("MAX_MOBILE_PER_COUNTRY", 4),
-            max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", 6000, minimum=0),
+            max_mobile_per_country=_env_int("MAX_MOBILE_PER_COUNTRY", OWNER_MAX_MOBILE_PER_COUNTRY, minimum=1),
+            max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", OWNER_MAX_EXPORT_LATENCY_MS, minimum=1),
         )
 
 
@@ -808,28 +831,37 @@ def classify_network(
     org: str | None,
     is_datacenter: Any,
     is_mobile: Any = None,
+    asn_type: Any = None,
+    company_type: Any = None,
 ) -> str:
-    """优先信任 Worker 的明确标记；缺失时才用较精确的 ASN 名称兜底。"""
+    """仅凭正向ISP/固定宽带证据认定住宅；非hosting本身不等于住宅。"""
     datacenter_flag = _normalize_optional_bool(is_datacenter)
     mobile_flag = _normalize_optional_bool(is_mobile)
-    if datacenter_flag is True:
+    asn_kind = str(asn_type or "").strip().lower()
+    company_kind = str(company_type or "").strip().lower()
+    upper = (org or "").upper()
+
+    if datacenter_flag is True or "hosting" in {asn_kind, company_kind}:
         return "datacenter"
     if mobile_flag is True:
         return "mobile"
-
-    upper = (org or "").upper()
-    # Worker 未明确标记为非移动网络时，才使用运营商名称识别移动网络。
     if mobile_flag is None and upper and any(
         keyword in upper for keyword in MOBILE_ORG_KEYWORDS
     ):
         return "mobile"
-    if datacenter_flag is False:
+
+    # company.type describes the specific IP range and takes precedence over ASN-wide type.
+    effective_type = company_kind if company_kind not in {"", "unknown"} else asn_kind
+    if effective_type not in {"", "unknown", "isp"}:
+        return "unknown"
+
+    # is_hosting=false only means "not identified as hosting"; it is not residential proof.
+    if datacenter_flag is None and not effective_type and upper and any(
+        keyword in upper for keyword in DATA_CENTER_ORG_KEYWORDS
+    ):
+        return "datacenter"
+    if upper and any(keyword in upper for keyword in RESIDENTIAL_ORG_KEYWORDS):
         return "residential"
-    if upper:
-        if any(keyword in upper for keyword in DATA_CENTER_ORG_KEYWORDS):
-            return "datacenter"
-        if any(keyword in upper for keyword in RESIDENTIAL_ORG_KEYWORDS):
-            return "residential"
     return "unknown"
 
 
@@ -895,7 +927,12 @@ def _check_once(
         exit_info = payload.get("exit") or {}
         if success and exit_info:
             asn = exit_info.get("asn") or {}
-            org = str(asn.get("org") or asn.get("name") or "")
+            company = exit_info.get("company") or {}
+            asn_org = str(asn.get("org") or asn.get("name") or "").strip()
+            company_name = str(company.get("name") or "").strip()
+            org = company_name or asn_org
+            asn_type = asn.get("type")
+            company_type = company.get("type")
             result["exit"] = {
                 "ip": exit_info.get("ip"),
                 "country": exit_info.get("country"),
@@ -904,11 +941,19 @@ def _check_once(
                 "continent": exit_info.get("continent"),
                 "asn": asn.get("asn"),
                 "org": org,
+                "asn_org": asn_org or None,
+                "company_name": company_name or None,
+                "asn_type": asn_type,
+                "company_type": company_type,
                 "is_datacenter": exit_info.get("is_datacenter"),
                 "is_mobile": exit_info.get("is_mobile"),
             }
             network_type = classify_network(
-                org, exit_info.get("is_datacenter"), exit_info.get("is_mobile")
+                org,
+                exit_info.get("is_datacenter"),
+                exit_info.get("is_mobile"),
+                asn_type=asn_type,
+                company_type=company_type,
             )
             result["network_type"] = network_type
             result["residential"] = network_type
@@ -1380,7 +1425,15 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
             seen_edge_hostnames.add(host_key)
             unique_edge_hosts.append(entry)
 
-    copies = max(1, cfg.edge_per_node)
+    if cfg.edge_per_node != OWNER_RELAY_COPIES_PER_EXIT:
+        raise ConfigError("每个出口必须恰好配置两条不同反代域名")
+    if not 1 <= cfg.max_residential_per_country <= OWNER_MAX_RESIDENTIAL_PER_COUNTRY:
+        raise ConfigError("每地区住宅节点上限必须在1到8之间")
+    if not 1 <= cfg.max_mobile_per_country <= OWNER_MAX_MOBILE_PER_COUNTRY:
+        raise ConfigError("每地区移动节点上限必须在1到4之间")
+    if not 1 <= cfg.max_export_latency_ms <= OWNER_MAX_EXPORT_LATENCY_MS:
+        raise ConfigError("导出延迟硬上限必须在1到1500ms之间")
+    copies = OWNER_RELAY_COPIES_PER_EXIT
     if len(unique_edge_hosts) < copies:
         raise ConfigError(
             f"每个节点需要 {copies} 条不同反代域名，但当前仅有 {len(unique_edge_hosts)} 条活跃域名"
@@ -1442,7 +1495,7 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
                 continue
             if not math.isfinite(latency) or latency < 0:
                 continue
-            if cfg.max_export_latency_ms > 0 and latency > cfg.max_export_latency_ms:
+            if latency > min(cfg.max_export_latency_ms, OWNER_MAX_EXPORT_LATENCY_MS):
                 continue
             by_type[kind].append(node)
 

@@ -219,17 +219,21 @@ def test_dedupe_and_prioritize():
     assert [n.host for n in ordered] == ["c.opengw.net", "b.opengw.net", "a.opengw.net"]
 
 
-def test_classify_prefers_worker_flag():
-    assert vpngate.classify_network("GOOGLE LLC", False) == "residential"
+def test_classify_prefers_positive_worker_and_provider_evidence():
+    assert vpngate.classify_network("GOOGLE LLC", False) == "unknown"
     assert vpngate.classify_network("NTT EAST", True) == "datacenter"
     assert vpngate.classify_network("NTT DOCOMO", False) == "mobile"
     assert vpngate.classify_network("NTT DOCOMO", False, True) == "mobile"
-    assert vpngate.classify_network("NTT DOCOMO", False, False) == "residential"
+    assert vpngate.classify_network("NTT DOCOMO", False, False) == "unknown"
     assert vpngate.classify_network("T-MOBILE", None) == "mobile"
-    assert vpngate.classify_network("KDDI CORPORATION", None) == "residential"
-    assert vpngate.classify_network("SOFTBANK CORP", None) == "residential"
+    assert vpngate.classify_network("KDDI CORPORATION", None) == "unknown"
+    assert vpngate.classify_network("SOFTBANK CORP", None) == "unknown"
     assert vpngate.classify_network("SoftBank Mobile Corp.", None) == "mobile"
-    assert vpngate.classify_network("SoftBank Mobile Corp.", False, False) == "residential"
+    assert vpngate.classify_network("SoftBank Mobile Corp.", False, False) == "unknown"
+    assert vpngate.classify_network("NTT EAST", False, None, "isp", "isp") == "residential"
+    assert vpngate.classify_network("NTT EAST", False, None, "isp", "business") == "unknown"
+    assert vpngate.classify_network("Generic ISP", False, None, "isp", "isp") == "unknown"
+    assert vpngate.classify_network("Google LLC", False, None, "hosting", "business") == "datacenter"
     assert vpngate.classify_network("", None) == "unknown"
 
 
@@ -241,13 +245,13 @@ def test_classify_falls_back_to_org_keywords():
 
 
 def test_classify_normalizes_worker_boolean_strings_and_numbers():
-    assert vpngate.classify_network("GOOGLE LLC", "false") == "residential"
+    assert vpngate.classify_network("GOOGLE LLC", "false") == "unknown"
     assert vpngate.classify_network("NTT EAST", "true") == "datacenter"
-    assert vpngate.classify_network("GOOGLE LLC", "0") == "residential"
+    assert vpngate.classify_network("GOOGLE LLC", "0") == "unknown"
     assert vpngate.classify_network("NTT EAST", 1) == "datacenter"
     assert vpngate.classify_network("Google LLC", "unknown") == "datacenter"
     assert vpngate.classify_network("NTT DOCOMO", "false", "true") == "mobile"
-    assert vpngate.classify_network("NTT DOCOMO", "false", "false") == "residential"
+    assert vpngate.classify_network("NTT DOCOMO", "false", "false") == "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -282,11 +286,11 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
                     {"host": "jp-res-1", "port": 443, "network_type": "residential", "residential": "residential",
                      "latency_ms": 250, "exit": {"country_code": "JP"}},
                     {"host": "jp-res-2", "port": 443, "network_type": "residential", "residential": "residential",
-                     "latency_ms": 400, "exit": {"country_code": "JP"}},
+                     "latency_ms": 1500, "exit": {"country_code": "JP"}},
                     {"host": "jp-mobile", "port": 443, "network_type": "mobile", "residential": "mobile",
                      "latency_ms": 700, "exit": {"country_code": "JP"}},
                     {"host": "jp-slow", "port": 443, "network_type": "residential", "residential": "residential",
-                     "latency_ms": 1800, "exit": {"country_code": "JP"}},
+                     "latency_ms": 1501, "exit": {"country_code": "JP"}},
                     {"host": "jp-dc", "port": 443, "network_type": "datacenter", "residential": "datacenter",
                      "latency_ms": 20, "exit": {"country_code": "JP"}},
                     {"host": "jp-unknown", "port": 443, "network_type": "unknown", "residential": "unknown",
@@ -316,7 +320,7 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
         }
     }
     cfg = make_config(
-        max_residential_per_country=1,
+        max_residential_per_country=2,
         max_mobile_per_country=1,
         edge_per_node=2,
         max_export_latency_ms=1500,
@@ -324,12 +328,12 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
     edges = ["e1.example.com:443", "e2.example.com:8443", "e3.example.com:443"]
     lines = vpngate.build_nodes_text(data, edges, cfg).strip().splitlines()
 
-    assert len(lines) == 6
+    assert len(lines) == 8
     joined = "\n".join(lines)
     assert "jp-res-1:443" in joined
     assert "jp-mobile:443" in joined
     assert "hk-mobile:443" in joined
-    assert "jp-res-2:443" not in joined
+    assert "jp-res-2:443" in joined
     assert "jp-slow:443" not in joined
     assert "jp-dc:443" not in joined
     assert "jp-unknown:443" not in joined
@@ -343,7 +347,7 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
         entry, rest = line.split("#", 1)
         _remark, link = rest.split("$", 1)
         by_link.setdefault(link, []).append(entry)
-    assert len(by_link) == 3
+    assert len(by_link) == 4
     assert all(len(entries) == 2 for entries in by_link.values())
     assert all(len({entry.split(":")[0] for entry in entries}) == 2 for entries in by_link.values())
 
@@ -355,12 +359,16 @@ def test_build_nodes_text_sanitizes_remark_and_dedupes_links():
         {"host": "a.opengw.net", "port": 443, "network_type": "residential", "residential": "residential",
          "latency_ms": 5, "exit": {"country_code": "JP"}},
     ]}}}
-    cfg = make_config(edge_per_node=1, allowed_countries=("JP",))
-    text = vpngate.build_nodes_text(data, ["edge.example.com:443"], cfg)
+    cfg = make_config(allowed_countries=("JP",))
+    text = vpngate.build_nodes_text(
+        data, ["edge1.example.com:443", "edge2.example.com:8443"], cfg
+    )
     lines = text.strip().splitlines()
-    assert len(lines) == 1
-    remark = lines[0].split("#", 1)[1].split("$", 1)[0]
-    assert "#" not in remark and "$" not in remark
+    assert len(lines) == 2
+    assert len({line.split("$", 1)[1] for line in lines}) == 1
+    for line in lines:
+        remark = line.split("#", 1)[1].split("$", 1)[0]
+        assert "#" not in remark and "$" not in remark
 
 
 def test_build_nodes_text_requires_two_distinct_relay_hosts():
@@ -674,10 +682,49 @@ def test_config_rejects_datacenter_or_unknown_export_types(monkeypatch):
         vpngate.Config.load()
 
 
-def test_config_defaults_export_latency_to_six_seconds(monkeypatch):
+def test_config_defaults_export_latency_to_owner_hard_limit(monkeypatch):
     monkeypatch.setenv("CHECK_WORKER", "worker.invalid")
     monkeypatch.delenv("MAX_EXPORT_LATENCY_MS", raising=False)
-    assert vpngate.Config.load().max_export_latency_ms == 6000
+    assert vpngate.Config.load().max_export_latency_ms == 1500
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("MAX_EXPORT_LATENCY_MS", "0"),
+        ("MAX_EXPORT_LATENCY_MS", "1501"),
+        ("MAX_EXPORT_LATENCY_MS", "5000"),
+        ("MAX_RESIDENTIAL_PER_COUNTRY", "0"),
+        ("MAX_RESIDENTIAL_PER_COUNTRY", "9"),
+        ("MAX_MOBILE_PER_COUNTRY", "0"),
+        ("MAX_MOBILE_PER_COUNTRY", "5"),
+        ("EDGE_PER_NODE", "1"),
+        ("EDGE_PER_NODE", "3"),
+    ],
+)
+def test_config_rejects_owner_policy_bypasses(monkeypatch, name, value):
+    monkeypatch.setenv("CHECK_WORKER", "worker.invalid")
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError):
+        vpngate.Config.load()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_export_latency_ms": 0},
+        {"max_export_latency_ms": 1501},
+        {"max_residential_per_country": 0},
+        {"max_residential_per_country": 9},
+        {"max_mobile_per_country": 0},
+        {"max_mobile_per_country": 5},
+        {"edge_per_node": 1},
+        {"edge_per_node": 3},
+    ],
+)
+def test_direct_config_construction_cannot_bypass_owner_policy(overrides):
+    with pytest.raises(ConfigError):
+        make_config(**overrides)
 
 
 def test_config_defaults_min_success_ratio_to_ten_percent(monkeypatch):
@@ -695,6 +742,10 @@ def test_config_defaults_to_measured_low_request_profile(monkeypatch):
     assert cfg.concurrency == 4
     assert cfg.check_retries == 0
     assert cfg.max_check_nodes == 0
+    assert cfg.max_export_latency_ms == 1500
+    assert cfg.max_residential_per_country == 8
+    assert cfg.max_mobile_per_country == 4
+    assert cfg.edge_per_node == 2
 
 
 def test_config_rejects_min_success_ratio_above_one(monkeypatch):
