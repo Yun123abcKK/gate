@@ -291,6 +291,10 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
                      "latency_ms": 30, "exit": {"country_code": "JP"}},
                     {"host": "jp-no-exit", "port": 443, "network_type": "residential", "residential": "residential",
                      "latency_ms": 30},
+                    {"host": "jp-nan", "port": 443, "network_type": "residential", "residential": "residential",
+                     "latency_ms": float("nan"), "exit": {"country_code": "JP"}},
+                    {"host": "jp-negative", "port": 443, "network_type": "residential", "residential": "residential",
+                     "latency_ms": -1, "exit": {"country_code": "JP"}},
                 ],
             },
             "HK": {
@@ -328,6 +332,8 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
     assert "jp-dc:443" not in joined
     assert "jp-unknown:443" not in joined
     assert "jp-no-exit:443" not in joined
+    assert "jp-nan:443" not in joined
+    assert "jp-negative:443" not in joined
     assert "ca-res:443" not in joined
 
     by_link = {}
@@ -341,13 +347,13 @@ def test_build_nodes_text_filters_country_type_latency_caps_and_uses_two_relays(
 
 
 def test_build_nodes_text_sanitizes_remark_and_dedupes_links():
-    data = {"countries": {"XX": {"code": "XX", "name": "Bad#Name$X", "count": 2, "nodes": [
+    data = {"countries": {"JP": {"code": "JP", "name": "Bad#Name$X", "count": 2, "nodes": [
         {"host": "a.opengw.net", "port": 443, "network_type": "residential", "residential": "residential",
-         "latency_ms": 5, "exit": {"country_code": "XX"}},
+         "latency_ms": 5, "exit": {"country_code": "JP"}},
         {"host": "a.opengw.net", "port": 443, "network_type": "residential", "residential": "residential",
-         "latency_ms": 5, "exit": {"country_code": "XX"}},
+         "latency_ms": 5, "exit": {"country_code": "JP"}},
     ]}}}
-    cfg = make_config(edge_per_node=1, allowed_countries=())
+    cfg = make_config(edge_per_node=1, allowed_countries=("JP",))
     text = vpngate.build_nodes_text(data, ["edge.example.com:443"], cfg)
     lines = text.strip().splitlines()
     assert len(lines) == 1
@@ -382,6 +388,42 @@ def test_check_one_retries_and_recovers(monkeypatch):
     res = vpngate.check_one(node, None, "https://w.example/check?sstp=vpn:vpn@", 5.0, retries=1, retry_delay=0.0)
     assert res["success"] is True
     assert calls["count"] == 2
+
+
+def test_resolve_edge_hosts_fails_closed_when_all_probes_fail(monkeypatch):
+    cfg = make_config()
+    monkeypatch.setattr(vpngate, "fetch_optimal_endpoints", lambda *_: [])
+    monkeypatch.setattr(vpngate, "probe_edge_hosts", lambda *_: [])
+    with pytest.raises(ConfigError, match="全部优选反代探活失败"):
+        vpngate.resolve_edge_hosts(cfg, None)
+
+
+def test_resolve_edge_hosts_rejects_disabled_probe_for_public_worker(monkeypatch):
+    cfg = make_config(probe_edges=False)
+    monkeypatch.setattr(vpngate, "fetch_optimal_endpoints", lambda *_: [])
+    with pytest.raises(ConfigError, match="必须启用 PROBE_EDGES=1"):
+        vpngate.resolve_edge_hosts(cfg, None)
+
+
+def test_build_nodes_text_rejects_empty_or_out_of_scope_country_allowlist():
+    with pytest.raises(ConfigError, match="国家白名单为空"):
+        vpngate.build_nodes_text({"countries": {}}, ["e1.example.com:443", "e2.example.com:443"],
+                                 make_config(allowed_countries=()))
+    with pytest.raises(ConfigError, match="国家白名单为空"):
+        vpngate.build_nodes_text({"countries": {}}, ["e1.example.com:443", "e2.example.com:443"],
+                                 make_config(allowed_countries=("CA",)))
+
+
+def test_write_outputs_preserves_previous_subscription_when_filter_is_empty(tmp_path):
+    public_dir = tmp_path / "public"
+    public_dir.mkdir()
+    old_nodes = public_dir / "nodes.txt"
+    old_nodes.write_text("OLD-SUBSCRIPTION\\n", encoding="utf-8")
+    cfg = make_config(public_dir=str(public_dir), template_html=str(tmp_path / "missing.html"))
+    data = {"stats": {}, "countries": {}}
+    with pytest.raises(ConfigError, match="没有合格节点"):
+        vpngate.write_outputs(data, cfg, ["e1.example.com:443", "e2.example.com:443"])
+    assert old_nodes.read_text(encoding="utf-8") == "OLD-SUBSCRIPTION\\n"
 
 
 def test_probe_edge_hosts_sorts_and_interleaves(monkeypatch):
@@ -447,6 +489,14 @@ def test_probe_one_edge_validates_cf_trace_and_rejects_403(monkeypatch):
     _, _, ok_403, _ = vpngate.probe_one_edge("blocked.example.com:80", 2.0)
     assert ok_403 is False
     assert "Host: blocked.example.com" in sent_hosts[-1][1]
+
+    monkeypatch.setattr(
+        vpngate.socket,
+        "create_connection",
+        make_conn(b"HTTP/1.1 403 Forbidden\\r\\nserver: cloudflare\\r\\ncf-ray: abc\\r\\n\\r\\ncolo=NRT\\n"),
+    )
+    _, _, ok_403_with_trace, _ = vpngate.probe_one_edge("blocked-trace.example.com:80", 2.0)
+    assert ok_403_with_trace is False
 
 
 def test_build_nodes_text_requires_edge_pool():
