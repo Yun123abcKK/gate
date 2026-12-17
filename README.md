@@ -84,7 +84,7 @@ on:
 | `MAX_EXPORT_LATENCY_MS` | `1500` | 导出节点的 Worker 实测延迟上限（毫秒）；`0` 表示不按延迟过滤 |
 | `EDGE_PER_NODE` | `2` | 每个入选出口分配的不同反代域名数；不足两条独立域名时拒绝发布 |
 | `FAST_LATENCY_MS` | `1500` | 判定低延迟节点的阈值（毫秒），低于等于该值也会分配多入口备份 |
-| `PROBE_EDGES` | `1` | 是否对优选入口执行 Cloudflare `/cdn-cgi/trace` 探活过滤（`0` 关闭） |
+| `PROBE_EDGES` | `1` | 生产必须保持 `1`；所有反代探活失败或关闭探活时均拒绝发布（仅本地回环测试跳过） |
 | `EDGE_PROBE_TIMEOUT` | `3.5` | 单个优选入口探活超时（秒） |
 | `EDGE_HOSTS` / `HOSTS_ENTRY` | 内置 443+8443 池 | 自定义优选域名池，逗号分隔，可带端口，如 `a.com:443,b.com:8443` |
 | `OPTIMAL_API` | 空 | 可选优选 API；返回每行一个 `IP:端口` 或 IPv6，支持逗号分隔多个 |
