@@ -1624,6 +1624,338 @@ def enforce_min_success_ratio(success_count: int, checked_count: int, minimum: f
     return ratio
 
 
+
+def _diagnostic_latency(value: Any) -> float | None:
+    try:
+        latency = float(value)
+    except (TypeError, ValueError):
+        return None
+    return latency if math.isfinite(latency) and latency >= 0 else None
+
+
+def _diagnostic_ip_count(rows: list[dict[str, Any]]) -> int:
+    return len({str(row.get("exit_ip") or "").strip() for row in rows if row.get("exit_ip")})
+
+
+def build_exit_diagnostics(
+    results: list[dict[str, Any]],
+    thresholds_ms: tuple[int, ...] = (1500, 2000, 2500),
+) -> dict[str, Any]:
+    """Create a read-only exit/latency/provider report; never relax export policy."""
+    target_countries = ("HK", "JP", "SG", "US")
+    network_types = ("residential", "mobile", "datacenter", "unknown")
+    successful = [result for result in results if result.get("success")]
+    rows: list[dict[str, Any]] = []
+    missing_exit_metadata = 0
+    missing_country_metadata = 0
+    all_exit_countries: dict[str, int] = {}
+
+    for result in successful:
+        exit_info = result.get("exit")
+        if not isinstance(exit_info, dict) or not exit_info:
+            missing_exit_metadata += 1
+            continue
+        country_code = str(exit_info.get("country_code") or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", country_code):
+            missing_country_metadata += 1
+            continue
+        all_exit_countries[country_code] = all_exit_countries.get(country_code, 0) + 1
+        if country_code not in target_countries:
+            continue
+
+        network_type = str(
+            result.get("network_type") or result.get("residential") or "unknown"
+        ).strip().lower()
+        if network_type not in network_types:
+            network_type = "unknown"
+
+        rows.append(
+            {
+                "country_code": country_code,
+                "network_type": network_type,
+                "latency_ms": _diagnostic_latency(result.get("latency_ms")),
+                "exit_ip": str(exit_info.get("ip") or "").strip() or None,
+                "company_name": str(exit_info.get("company_name") or "").strip() or None,
+                "asn_org": str(exit_info.get("asn_org") or "").strip() or None,
+                "company_type": exit_info.get("company_type"),
+                "asn_type": exit_info.get("asn_type"),
+                "is_mobile": exit_info.get("is_mobile"),
+                "is_datacenter": exit_info.get("is_datacenter"),
+            }
+        )
+
+    country_summary: dict[str, Any] = {}
+    for country_code in target_countries:
+        country_rows = [row for row in rows if row["country_code"] == country_code]
+        valid_latencies = [
+            row["latency_ms"] for row in country_rows if row["latency_ms"] is not None
+        ]
+        country_summary[country_code] = {
+            "success_nodes": len(country_rows),
+            "unique_exit_ips": _diagnostic_ip_count(country_rows),
+            "valid_latency_nodes": len(valid_latencies),
+            "min_latency_ms": min(valid_latencies) if valid_latencies else None,
+            "network_types": {
+                kind: sum(1 for row in country_rows if row["network_type"] == kind)
+                for kind in network_types
+            },
+        }
+
+    threshold_counts: dict[str, Any] = {}
+    for threshold in thresholds_ms:
+        per_country: dict[str, Any] = {}
+        for country_code in target_countries:
+            country_rows = [
+                row for row in rows
+                if row["country_code"] == country_code
+                and row["latency_ms"] is not None
+                and row["latency_ms"] <= threshold
+            ]
+            per_country[country_code] = {
+                "all": {
+                    "nodes": len(country_rows),
+                    "unique_exit_ips": _diagnostic_ip_count(country_rows),
+                },
+                **{
+                    kind: {
+                        "nodes": sum(1 for row in country_rows if row["network_type"] == kind),
+                        "unique_exit_ips": _diagnostic_ip_count(
+                            [row for row in country_rows if row["network_type"] == kind]
+                        ),
+                    }
+                    for kind in network_types
+                },
+            }
+        threshold_counts[str(threshold)] = per_country
+
+    grouped: dict[tuple[str, ...], dict[str, Any]] = {}
+    review_flags: list[dict[str, Any]] = []
+    for row in rows:
+        company_name = row["company_name"] or ""
+        asn_org = row["asn_org"] or ""
+        company_type = str(row["company_type"] or "unknown")
+        asn_type = str(row["asn_type"] or "unknown")
+        mobile_flag = str(row["is_mobile"]) if row["is_mobile"] is not None else "unknown"
+        datacenter_flag = (
+            str(row["is_datacenter"]) if row["is_datacenter"] is not None else "unknown"
+        )
+        key = (
+            row["country_code"], company_name, asn_org, company_type, asn_type,
+            row["network_type"], mobile_flag, datacenter_flag,
+        )
+        group = grouped.setdefault(
+            key,
+            {
+                "country_code": row["country_code"],
+                "company_name": company_name or None,
+                "asn_org": asn_org or None,
+                "company_type": company_type,
+                "asn_type": asn_type,
+                "network_type": row["network_type"],
+                "is_mobile": mobile_flag,
+                "is_datacenter": datacenter_flag,
+                "nodes": 0,
+                "exit_ips": set(),
+                "latencies": [],
+            },
+        )
+        group["nodes"] += 1
+        if row["exit_ip"]:
+            group["exit_ips"].add(row["exit_ip"])
+        if row["latency_ms"] is not None:
+            group["latencies"].append(row["latency_ms"])
+
+        provider_text = f"{company_name} {asn_org}".upper()
+        mobile_signal = any(keyword in provider_text for keyword in MOBILE_ORG_KEYWORDS)
+        fixed_broadband_signal = any(
+            keyword in provider_text for keyword in RESIDENTIAL_ORG_KEYWORDS
+        )
+        if (
+            row["network_type"] != "mobile"
+            and _normalize_optional_bool(row["is_mobile"]) is None
+            and mobile_signal
+        ):
+            review_flags.append(
+                {
+                    "country_code": row["country_code"],
+                    "flag": "mobile_keyword_not_reflected_in_classification",
+                    "company_name": row["company_name"],
+                    "asn_org": row["asn_org"],
+                    "network_type": row["network_type"],
+                    "latency_ms": row["latency_ms"],
+                }
+            )
+        if row["network_type"] == "unknown" and fixed_broadband_signal:
+            review_flags.append(
+                {
+                    "country_code": row["country_code"],
+                    "flag": "fixed_broadband_keyword_but_classified_unknown",
+                    "company_name": row["company_name"],
+                    "asn_org": row["asn_org"],
+                    "network_type": row["network_type"],
+                    "latency_ms": row["latency_ms"],
+                }
+            )
+
+    organizations = []
+    for group in grouped.values():
+        latencies = group.pop("latencies")
+        exit_ips = group.pop("exit_ips")
+        group["unique_exit_ips"] = len(exit_ips)
+        group["min_latency_ms"] = min(latencies) if latencies else None
+        group["max_latency_ms"] = max(latencies) if latencies else None
+        group["within_thresholds"] = {
+            str(threshold): sum(1 for latency in latencies if latency <= threshold)
+            for threshold in thresholds_ms
+        }
+        organizations.append(group)
+    organizations.sort(
+        key=lambda item: (
+            item["country_code"], -item["nodes"],
+            item["company_name"] or "", item["asn_org"] or "",
+        )
+    )
+
+    return {
+        "schema_version": 1,
+        "mode": "diagnostic_only",
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "thresholds_ms": list(thresholds_ms),
+        "export_policy": {
+            "hard_max_latency_ms": OWNER_MAX_EXPORT_LATENCY_MS,
+            "latency_relaxation": "NOT_AUTHORIZED",
+            "diagnostic_thresholds_do_not_change_export_eligibility": True,
+        },
+        "publication": "NOT_RUN",
+        "worker_deployment": "NOT_TOUCHED",
+        "pages_deployment": "NOT_RUN",
+        "overall": {
+            "checked_nodes": len(results),
+            "successful_nodes": len(successful),
+            "successful_nodes_missing_exit_metadata": missing_exit_metadata,
+            "successful_nodes_missing_country_metadata": missing_country_metadata,
+            "target_country_success_nodes": len(rows),
+            "target_country_unique_exit_ips": _diagnostic_ip_count(rows),
+            "all_exit_countries": dict(sorted(all_exit_countries.items())),
+        },
+        "target_country_summary": country_summary,
+        "threshold_counts": threshold_counts,
+        "organizations": organizations,
+        "review_flags": review_flags,
+    }
+
+
+def render_exit_diagnostics_markdown(diagnostics: dict[str, Any]) -> str:
+    def cell(value: Any) -> str:
+        return str(value if value is not None else "—").replace("|", "\\|").replace("\n", " ")
+
+    lines = [
+        "# GATE-R2 live exit diagnostics",
+        "",
+        f"- Generated: {diagnostics['generated_at']}",
+        "- Mode: diagnostic-only; no subscription export or publication",
+        "- Cloudflare Worker deployment: not touched",
+        "- GitHub Pages deployment: not run",
+        "- Formal export latency hard ceiling: 1,500 ms (unchanged)",
+        "- 2,000 ms and 2,500 ms figures are diagnostic counts only, not export approval",
+        "",
+        "## Overall",
+        "",
+        f"- Checked nodes: {diagnostics['overall']['checked_nodes']}",
+        f"- Successful nodes: {diagnostics['overall']['successful_nodes']}",
+        f"- Successful nodes missing exit metadata: {diagnostics['overall']['successful_nodes_missing_exit_metadata']}",
+        f"- Successful nodes missing country metadata: {diagnostics['overall']['successful_nodes_missing_country_metadata']}",
+        f"- Target-country successful node records: {diagnostics['overall']['target_country_success_nodes']}",
+        f"- Target-country unique exit IPs: {diagnostics['overall']['target_country_unique_exit_ips']}",
+        f"- Exit countries: {cell(diagnostics['overall']['all_exit_countries'])}",
+        "",
+        "## Target countries and network classifications",
+        "",
+        "| Country | Successful nodes | Unique exit IPs | Residential | Mobile | Datacenter | Unknown | Fastest latency |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for country_code, summary in diagnostics["target_country_summary"].items():
+        counts = summary["network_types"]
+        lines.append(
+            f"| {country_code} | {summary['success_nodes']} | {summary['unique_exit_ips']} "
+            f"| {counts['residential']} | {counts['mobile']} | {counts['datacenter']} "
+            f"| {counts['unknown']} | {cell(summary['min_latency_ms'])} ms |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Latency thresholds — diagnostic only",
+            "",
+            "| Threshold | Country | All nodes (unique IPs) | Residential | Mobile | Datacenter | Unknown |",
+            "| ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for threshold, countries in diagnostics["threshold_counts"].items():
+        for country_code, counts in countries.items():
+            def count_cell(value: dict[str, int]) -> str:
+                return f"{value['nodes']} ({value['unique_exit_ips']})"
+
+            lines.append(
+                f"| ≤{threshold} ms | {country_code} | {count_cell(counts['all'])} "
+                f"| {count_cell(counts['residential'])} | {count_cell(counts['mobile'])} "
+                f"| {count_cell(counts['datacenter'])} | {count_cell(counts['unknown'])} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## Provider / ASN evidence",
+            "",
+            "| Country | Current type | Company name | ASN organization | company.type | asn.type | is_mobile | is_datacenter | Nodes | Unique IPs | Min latency |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: |",
+        ]
+    )
+    for item in diagnostics["organizations"]:
+        lines.append(
+            f"| {item['country_code']} | {cell(item['network_type'])} "
+            f"| {cell(item['company_name'])} | {cell(item['asn_org'])} "
+            f"| {cell(item['company_type'])} | {cell(item['asn_type'])} "
+            f"| {cell(item['is_mobile'])} | {cell(item['is_datacenter'])} "
+            f"| {item['nodes']} | {item['unique_exit_ips']} "
+            f"| {cell(item['min_latency_ms'])} ms |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Classification review flags",
+            "",
+            "| Country | Flag | Company name | ASN organization | Current type | Latency |",
+            "| :--- | :--- | :--- | :--- | :--- | ---: |",
+        ]
+    )
+    for item in diagnostics["review_flags"]:
+        lines.append(
+            f"| {item['country_code']} | {cell(item['flag'])} "
+            f"| {cell(item['company_name'])} | {cell(item['asn_org'])} "
+            f"| {cell(item['network_type'])} | {cell(item['latency_ms'])} ms |"
+        )
+    if not diagnostics["review_flags"]:
+        lines.append("| — | No keyword-based review flags | — | — | — | — |")
+
+    return "\n".join(lines) + "\n"
+
+
+def write_exit_diagnostics(
+    diagnostics: dict[str, Any], output_dir: str
+) -> tuple[str, str]:
+    os.makedirs(output_dir, exist_ok=True)
+    json_path = os.path.join(output_dir, "exit-diagnostics.json")
+    markdown_path = os.path.join(output_dir, "exit-diagnostics.md")
+    atomic_write_text(
+        json_path,
+        json.dumps(diagnostics, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
+    atomic_write_text(markdown_path, render_exit_diagnostics_markdown(diagnostics))
+    return json_path, markdown_path
+
+
 def main() -> None:
     started = time.time()
     try:
@@ -1691,6 +2023,48 @@ def main() -> None:
         log("IPLOCATE WARNINGS", "；".join(
             f"{reason}: {count}" for reason, count in lookup_warning_reasons.items()
         ))
+
+    if _env_bool("DIAGNOSTIC_ONLY", False):
+        diagnostics = build_exit_diagnostics(results)
+        diagnostics["run"] = {
+            "raw_nodes": raw_count,
+            "sstp_nodes": sstp_count,
+            "failed_nodes": len(failed),
+            "success_ratio": round(ratio, 4),
+            "worker_errors": len(worker_errors),
+            "worker_requests": worker_requests,
+            "timed_out": timed_out,
+            "failure_reasons": failure_reasons,
+            "lookup_warning_reasons": lookup_warning_reasons,
+            "duration_s": round(elapsed, 1),
+        }
+        output_dir = os.environ.get("DIAGNOSTIC_DIR", "diagnostics").strip() or "diagnostics"
+        json_path, markdown_path = write_exit_diagnostics(diagnostics, output_dir)
+        log(
+            "DIAGNOSTIC",
+            f"目标地区成功节点 {diagnostics['overall']['target_country_success_nodes']}, "
+            f"唯一出口 IP {diagnostics['overall']['target_country_unique_exit_ips']}",
+        )
+        log("DIAGNOSTIC", f"报告已生成: {_display_path(json_path)}")
+        log("DIAGNOSTIC", f"报告已生成: {_display_path(markdown_path)}")
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            summary_lines = [
+                "## GATE-R2 diagnostic-only scan",
+                "",
+                f"- Checked: {len(results)}; successful: {len(success)}; failed: {len(failed)}",
+                f"- Target-country successful nodes: {diagnostics['overall']['target_country_success_nodes']}",
+                f"- Target-country unique exit IPs: {diagnostics['overall']['target_country_unique_exit_ips']}",
+                "- Diagnostic thresholds: 1,500 / 2,000 / 2,500 ms",
+                "- Formal export hard ceiling: 1,500 ms (unchanged)",
+                "- Subscription export: NOT RUN",
+                "- Pages deployment: NOT RUN",
+                "- Worker deployment: NOT TOUCHED",
+                "",
+            ]
+            with open(summary_path, "a", encoding="utf-8") as handle:
+                handle.write("\n".join(summary_lines))
+        return
 
     if unique_nodes and not success and len(worker_errors) == len(unique_nodes):
         die("CLOUDFLARE WORKER", "检测 Worker 全部请求异常，本次不发布（保留上一次产物）")
