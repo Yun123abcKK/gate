@@ -196,3 +196,79 @@ The current official Network API also documents a public, no-credential mobile-c
 Use this only as a possible mobile-provider discovery filter. It does not prove that a particular hosted-proxy exit is mobile, and it does not replace final exit-IP/ASN classification. Keep the final measured mobile decision fail-closed.
 
 Official source: https://ur.io/docs/api/network
+
+
+## 7. Existing pipeline acceptance review — 2026-12-18
+
+This is a read-only runtime review plus candidate-branch offline work. No production deployment, subscription publication, Worker setting, KV, Secret, or Pages configuration was changed.
+
+### 7.1 Gate probe Worker is the proven current check path
+
+Cloudflare's current standalone Worker inventory contains `check-socks5-test`. Its latest deployed version is Version 9, with 100% traffic, created 2026-12-17T13:46:20Z.
+
+The exact live Worker source was read through the Cloudflare Script Content API and hashed:
+
+- Source bytes: 285,150.
+- SHA256: `c63425904ac7aa7ae05e7152567c022e731537e7088d44a3ff33e3047639aa91`.
+- Entry import: `import { connect } from 'cloudflare:sockets'`.
+- Supports the existing `/check` route and the SSTP check path.
+- Does not use `request.fetcher.connect`.
+
+Therefore, the earlier statement that the Gate probe Worker used `request.fetcher.connect` was incorrect. The EdgeTunnel archive uses that request-level interface; the Gate probe Worker uses the public `cloudflare:sockets` module. Keep those runtime paths separate.
+
+### 7.2 One existing no-publish scan proves the Gate path is operational
+
+Run: https://github.com/Yun123abcKK/gate/actions/runs/50134077582
+
+- 288 candidates checked; 122 succeeded; 166 failed; Worker errors 0.
+- 66 successful target-country node records; 39 unique target-country exit IPs.
+- The target-country exits in this run were Japan only.
+- Minimum measured target-country latency: 1,671 ms.
+- At the frozen 1,500 ms export ceiling: zero candidates.
+- At 2,000 ms: one residential candidate (diagnostic only).
+- At 2,500 ms: three residential, five datacenter, and five unknown unique exits (diagnostic only).
+
+The 2,000/2,500 ms bands are evidence only. They do not relax the Owner-approved 1,500 ms export hard ceiling. No node from this run is eligible for production export. The R2 candidate's `write_outputs` raises `ConfigError` when the filtered subscription would be empty, preserving the previous subscription.
+
+This establishes that the Gate probe path can complete real SSTP checks for some nodes; it does not prove that the EdgeTunnel Pages `/admin/check` path works.
+
+### 7.3 EdgeTunnel Pages remains a separate unresolved runtime
+
+Cloudflare Pages project `541001` has active custom domain `541001.xyz` and a successful ad-hoc production deployment. Its Pages-managed script name is `pages-worker--12926538-production`, but the standard Workers Script Content API returns 404 for that Pages-managed script. The Pages deployment metadata does not expose a verifiable source SHA.
+
+The Pages production environment has an `ADMIN` binding of type `plain_text`; its value was not read. The production `KV` binding points to the existing shared namespace. No configuration was changed.
+
+The archived EdgeTunnel source uses `request.fetcher.connect` and its previous `/admin/check` tests failed at `sstp.socket.connect.call`. The same error from a temporary direct-socket probe is not sufficient to conclude that all account-level TCP egress is unavailable: the live Gate scan above completed 122 checks. Treat the EdgeTunnel error as a separate, unresolved runtime/path issue, not as a blocker for the already-working Gate probe pipeline.
+
+### 7.4 Credential handling must be hardened before any private provider
+
+The live Gate Worker has observability enabled, with invocation logs enabled and persisted. Its `redact_query_string` setting is not configured (the default is not redacted).
+
+The Worker source's normal `/check` response includes `username`, `password`, and a full `link` field. Credential redaction is applied only in its versioned-test diagnostic mode; normal production `/check` responses are not redacted by that branch.
+
+Consequences:
+- Do not send URnetwork or other private-provider credentials in GET query strings.
+- Do not add private-provider tokens to `nodes.txt`, public artifacts, or workflow logs.
+- Before private-provider integration, implement a separate authenticated POST/body path or equivalent secret-safe adapter contract, redact response fields, and enable query-string redaction after Owner approval.
+- The Pages `ADMIN` value should be migrated from plain text to a Secret binding during an explicitly approved maintenance window. The value was not read or changed here.
+
+### 7.5 Deterministic output-order regression fixed in candidates
+
+A real flaky CI failure was found: `check_all` appended futures in `as_completed` order, so equal-latency candidates could change subscription order depending on thread completion timing. The integration test expected source priority, but a push run selected a different candidate first.
+
+A narrow fix now restores original prioritized input order after all concurrent checks. A regression test deliberately completes requests in reverse order.
+
+- PR #4 branch `fix/provider-lab-owner-policy-1500ms-20261218`: push CI PASS, PR CI PASS, 59 tests PASS; Provider Lab simulation PASS (8 discovered, 3 accepted, 5 rejected; no external side effects).
+- PR #2 branch `candidate/region-filter-mobile-2relay-r1-20261217`: latest push CI PASS, PR CI PASS, 84 and 91 tests PASS respectively.
+- Both PRs remain Draft / OPEN / NOT MERGED.
+- The PR #2 branch is still 2 commits behind current `main`; rebase/merge-base reconciliation is a separate review step and has not been performed.
+
+### 7.6 Current next gate
+
+1. Keep the existing Gate probe Worker as the current SSTP check path.
+2. Complete the R2 candidate review and reconcile its branch with current `main`; do not merge or publish until separately approved.
+3. Preserve the 1,500 ms ceiling and fail-closed empty-output guard.
+4. Resolve EdgeTunnel Pages source/runtime identity and the `ADMIN` Secret handling separately.
+5. Only after the current pipeline is accepted and the credential-safe adapter contract is ready should URnetwork be connected.
+
+No URnetwork account, token, or adapter has been created or used.
