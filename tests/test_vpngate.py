@@ -228,6 +228,8 @@ def test_classify_prefers_worker_flag():
     assert vpngate.classify_network("T-MOBILE", None) == "mobile"
     assert vpngate.classify_network("KDDI CORPORATION", None) == "residential"
     assert vpngate.classify_network("SOFTBANK CORP", None) == "residential"
+    assert vpngate.classify_network("SoftBank Mobile Corp.", None) == "mobile"
+    assert vpngate.classify_network("SoftBank Mobile Corp.", False, False) == "residential"
     assert vpngate.classify_network("", None) == "unknown"
 
 
