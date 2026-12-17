@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   validate:
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.number == 2 && github.event.pull_request.head.ref == 'candidate/region-filter-mobile-2relay-r1-20261217') || (github.event_name == 'workflow_dispatch' && inputs.worker_redeployed) }}
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.number == 2 && github.event.pull_request.head.sha == '11ab444030e7ad15e1e9ea5e4ccb0112d1b9730f') || (github.event_name == 'workflow_dispatch' && inputs.worker_redeployed) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
