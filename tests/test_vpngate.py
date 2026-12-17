@@ -621,6 +621,12 @@ def test_config_rejects_datacenter_or_unknown_export_types(monkeypatch):
         vpngate.Config.load()
 
 
+def test_config_defaults_export_latency_to_six_seconds(monkeypatch):
+    monkeypatch.setenv("CHECK_WORKER", "worker.invalid")
+    monkeypatch.delenv("MAX_EXPORT_LATENCY_MS", raising=False)
+    assert vpngate.Config.load().max_export_latency_ms == 6000
+
+
 def test_config_defaults_min_success_ratio_to_ten_percent(monkeypatch):
     monkeypatch.setenv("CHECK_WORKER", "gate-checker.workers.dev")
     monkeypatch.delenv("MIN_SUCCESS_RATIO", raising=False)
