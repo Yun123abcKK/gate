@@ -13,7 +13,7 @@ Existing resources to preserve:
 - Existing Gate repository: \`Yun123abcKK/gate\`.
 - Existing Gate probe Worker: \`check-socks5-test.ganlouta.workers.dev\`; the Gate workflow calls its \`/check?sstp=vpn:vpn@\` route.
 - Existing GitHub Actions secret: \`DOMAIN\`.
-- Existing GATE-R2 PR #2 stays Draft and must not be merged until its policy discrepancies are corrected.
+- Existing GATE-R2 PR #2 stays Draft. This research document does not authorize merging it or changing production; any merge requires separate explicit Owner approval. The 1,500 ms export hard ceiling remains frozen.
 
 ## 1. EdgeTunnel integration is present in upstream source, but the deployed runtime still needs a live check
 
