@@ -3,11 +3,9 @@ name: GATE-R2 Live Validation (No Publish)
 on:
   pull_request:
     branches: [main]
+    # Deliberately gated: create this marker only after the production Worker is redeployed.
     paths:
-      - "vpngate.py"
-      - "tests/test_vpngate.py"
-      - ".github/workflows/check.yml"
-      - ".github/workflows/validate-r2.yml"
+      - ".github/worker-live-validation.trigger"
   workflow_dispatch:
 
 permissions:
