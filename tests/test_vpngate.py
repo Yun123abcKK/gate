@@ -218,6 +218,9 @@ def test_classify_prefers_worker_flag():
     assert vpngate.classify_network("GOOGLE LLC", False) == "residential"
     assert vpngate.classify_network("NTT EAST", True) == "datacenter"
     assert vpngate.classify_network("NTT DOCOMO", False) == "mobile"
+    assert vpngate.classify_network("NTT DOCOMO", False, True) == "mobile"
+    assert vpngate.classify_network("NTT DOCOMO", False, False) == "residential"
+    assert vpngate.classify_network("NTT DOCOMO", None, False) == "unknown"
     assert vpngate.classify_network("T-MOBILE", None) == "mobile"
     assert vpngate.classify_network("", None) == "unknown"
 
@@ -225,7 +228,9 @@ def test_classify_prefers_worker_flag():
 def test_classify_falls_back_to_org_keywords():
     assert vpngate.classify_network("Google LLC", None) == "datacenter"
     assert vpngate.classify_network("NTT EAST", None) == "residential"
-    assert vpngate.classify_network("KDDI CORPORATION", None) == "mobile"
+    assert vpngate.classify_network("NTT DOCOMO", None) == "mobile"
+    assert vpngate.classify_network("KDDI CORPORATION", None) == "unknown"
+    assert vpngate.classify_network("SOFTBANK CORP", None) == "unknown"
     assert vpngate.classify_network(None, None) == "unknown"
 
 
@@ -421,14 +426,32 @@ def test_build_nodes_text_requires_edge_pool():
 
 def test_build_outputs_stats_and_country_grouping():
     results = [
-        {"host": "a.opengw.net", "port": 443, "success": True, "country": "Japan", "country_code": "JP",
-         "residential": "residential", "latency_ms": 40, "worker_error": False},
-        {"host": "b.opengw.net", "port": 443, "success": True, "country": "Japan", "country_code": "JP",
-         "residential": "datacenter", "latency_ms": 10, "worker_error": False},
-        {"host": "c.opengw.net", "port": 443, "success": True, "country": "Japan", "country_code": "JP",
-         "network_type": "mobile", "residential": "mobile", "latency_ms": 70, "worker_error": False},
-        {"host": "d.opengw.net", "port": 443, "success": False, "country": "Japan", "country_code": "JP",
-         "residential": "unknown", "latency_ms": None, "worker_error": True},
+        {
+            "host": "a.opengw.net", "port": 443, "success": True,
+            "country": "Japan", "country_code": "JP",
+            "residential": "residential", "network_type": "residential", "latency_ms": 40,
+            "exit": {"country": "Japan", "country_code": "JP"},
+            "worker_error": False,
+        },
+        {
+            "host": "b.opengw.net", "port": 443, "success": True,
+            "country": "Japan", "country_code": "JP",
+            "residential": "datacenter", "network_type": "datacenter", "latency_ms": 10,
+            "exit": {"country": "Japan", "country_code": "JP"},
+            "worker_error": False,
+        },
+        {
+            "host": "c.opengw.net", "port": 443, "success": True,
+            "country": "Japan", "country_code": "JP",
+            "network_type": "mobile", "residential": "mobile", "latency_ms": 70,
+            "exit": {"country": "Singapore", "country_code": "SG"},
+            "worker_error": False,
+        },
+        {
+            "host": "d.opengw.net", "port": 443, "success": False,
+            "country": "Japan", "country_code": "JP",
+            "residential": "unknown", "latency_ms": None, "worker_error": True,
+        },
     ]
     data = vpngate.build_outputs(
         results=results,
@@ -443,13 +466,18 @@ def test_build_outputs_stats_and_country_grouping():
     assert data["stats"]["success"] == 3
     assert data["stats"]["failed"] == 1
     assert data["stats"]["worker_errors"] == 1
-    assert data["stats"]["countries"] == 1
+    assert data["stats"]["countries"] == 2
     group = data["countries"]["JP"]
-    assert group["count"] == 3
+    assert group["count"] == 2
     assert group["residential"] == 1
-    assert group["mobile"] == 1
+    assert group["mobile"] == 0
     assert group["datacenter"] == 1
     assert group["nodes"][0]["host"] == "a.opengw.net"
+    # VPN Gate 服务器登记为 JP，但 Worker 实测出口为 SG，必须归入 SG。
+    singapore = data["countries"]["SG"]
+    assert singapore["count"] == 1
+    assert singapore["mobile"] == 1
+    assert singapore["nodes"][0]["host"] == "c.opengw.net"
     assert "available" not in data
 
 

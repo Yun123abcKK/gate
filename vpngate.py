@@ -130,12 +130,12 @@ DATA_CENTER_ORG_KEYWORDS = [
 ]
 
 MOBILE_ORG_KEYWORDS = [
-    "NTT DOCOMO", "DOCOMO", "KDDI", "SOFTBANK", "RAKUTEN MOBILE",
+    "NTT DOCOMO", "DOCOMO", "RAKUTEN MOBILE",
     "SINGTEL MOBILE", "STARHUB MOBILE", "M1 LIMITED", "CHINA MOBILE",
     "CHINA UNICOM", "CHINA TELECOM", "T-MOBILE", "VERIZON WIRELESS",
     "AT&T MOBILITY", "ATT MOBILITY", "ROGERS WIRELESS", "BELL MOBILITY",
     "TELUS MOBILITY", "VODAFONE MOBILE", "ORANGE MOBILE", "TELEFONICA MOVILES",
-    "O2 UK", "EE LIMITED", "THREE UK", "HUTCHISON 3G", "SPRINT",
+    "O2 UK", "EE LIMITED", "THREE UK", "HUTCHISON 3G",
     "CRICKET WIRELESS", "METROPCS", "US CELLULAR", "JIO", "AIRTEL",
 ]
 
@@ -775,13 +775,16 @@ def classify_network(
     is_datacenter: bool | None,
     is_mobile: bool | None = None,
 ) -> str:
-    """分类优先级：机房标记 > 移动标记/运营商 > 非机房住宅标记 > ASN 关键字。"""
+    """可信布尔标记优先；只有标记缺失时才使用 ASN 组织名作保守兜底。"""
     if is_datacenter is True:
         return "datacenter"
     if is_mobile is True:
         return "mobile"
     upper = (org or "").upper()
-    if upper and any(keyword in upper for keyword in MOBILE_ORG_KEYWORDS):
+    # 只有 Worker 未明确判定为非移动网络时，才使用精确运营商名称兜底。
+    if is_mobile is not False and upper and any(
+        keyword in upper for keyword in MOBILE_ORG_KEYWORDS
+    ):
         return "mobile"
     if is_datacenter is False:
         return "residential"
@@ -1177,8 +1180,10 @@ def build_outputs(
     available = [r for r in results if r.get("success")]
     countries: dict[str, dict[str, Any]] = {}
     for node in available:
-        code = (node.get("country_code") or "").upper() or "??"
-        name = node.get("country") or COUNTRY_ZH.get(code) or code
+        # 白名单必须按 Worker 实测出口国家筛选，不能使用 VPN Gate 服务器登记国家。
+        exit_info = node.get("exit") or {}
+        code = str(exit_info.get("country_code") or "").upper() or "??"
+        name = exit_info.get("country") or COUNTRY_ZH.get(code) or ("未知" if code == "??" else code)
         group = countries.setdefault(
             code,
             {
@@ -1208,8 +1213,13 @@ def build_outputs(
         group["unknown"] = (
             group["count"] - group["residential"] - group["mobile"] - group["datacenter"]
         )
+        network_order = {"residential": 0, "mobile": 1, "datacenter": 2, "unknown": 3}
         group["nodes"].sort(
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0)
+            key=lambda n: (
+                network_order.get(n.get("network_type") or n.get("residential") or "unknown", 3),
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+            )
         )
 
     stats = {
