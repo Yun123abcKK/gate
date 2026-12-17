@@ -132,3 +132,28 @@ def test_cli_writes_a_json_report(tmp_path):
     report = json.loads(output.read_text(encoding="utf-8"))
 
     assert report["summary"]["accepted"] == 3
+
+
+def test_latency_override_cannot_relax_the_1500ms_hard_ceiling():
+    candidate = Candidate(
+        "fixture",
+        "latency-override",
+        "JP",
+        "residential",
+        1501,
+        ("relay-a.example.invalid", "relay-b.example.invalid"),
+    )
+
+    import pytest
+
+    with pytest.raises(ValueError, match="1500 ms hard ceiling"):
+        evaluate_candidate(candidate, max_latency_ms=2000)
+
+
+def test_country_caps_cannot_exceed_owner_approved_limits():
+    import pytest
+
+    with pytest.raises(ValueError, match="residential cap cannot exceed 8"):
+        apply_country_caps([], max_residential_per_country=9)
+    with pytest.raises(ValueError, match="mobile cap cannot exceed 4"):
+        apply_country_caps([], max_mobile_per_country=5)
