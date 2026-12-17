@@ -18,7 +18,9 @@ from __future__ import annotations
 import base64
 import csv
 import io
+import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -130,12 +132,33 @@ DATA_CENTER_ORG_KEYWORDS = [
 ]
 
 RESIDENTIAL_ORG_KEYWORDS = [
-    "NTT EAST", "NTT WEST", "NTT COMMUNICATIONS", "NTT BROADBAND", "KDDI", "DOCOMO",
-    "SOFTBANK", "AU COMMUNICATIONS", "J:COM", "JCOM", "OCN", "BIGLOBE",
-    "IIJ", "SEIKO", "CLEVER-NET", "AT&T", "COMCAST", "XFINITY", "VERIZON",
-    "TELUS", "ROGERS", "BELL CANADA", "VODAFONE", "ORANGE", "DEUTSCHE TELEKOM",
-    "BREEZE", "TIM S.P.A", "LIBERO", "FASTWEB", "FREE FRANCE", "BT OPEN",
+    # Fixed-line / home-broadband providers; ambiguous nationwide telcos are excluded.
+    "NTT EAST", "NTT WEST", "NTT BROADBAND", "J:COM", "JCOM", "OCN", "BIGLOBE", "IIJ",
+    "COMCAST", "XFINITY", "CHARTER COMMUNICATIONS", "SPECTRUM", "COX COMMUNICATIONS",
+    "FRONTIER COMMUNICATIONS", "CENTURYLINK", "LUMEN",
+    "HKBN", "HONG KONG BROADBAND", "PCCW", "HKT", "HGC",
+    "MYREPUBLIC", "VIEWQWEST", "SINGTEL BROADBAND", "STARHUB BROADBAND",
 ]
+
+MOBILE_ORG_KEYWORDS = [
+    "NTT DOCOMO", "DOCOMO", "SOFTBANK MOBILE", "KDDI MOBILE",
+    "RAKUTEN MOBILE", "SINGTEL MOBILE",
+    "STARHUB MOBILE", "M1 LIMITED", "CHINA MOBILE", "CHINA UNICOM",
+    "CHINA TELECOM", "T-MOBILE", "VERIZON WIRELESS", "AT&T MOBILITY",
+    "ATT MOBILITY", "ROGERS WIRELESS", "BELL MOBILITY", "TELUS MOBILITY",
+    "VODAFONE MOBILE", "ORANGE MOBILE", "TELEFONICA MOVILES", "O2 UK",
+    "EE LIMITED", "THREE UK", "HUTCHISON 3G", "CRICKET WIRELESS",
+    "METROPCS", "US CELLULAR", "JIO", "AIRTEL",
+]
+
+EXPORT_COUNTRY_ALLOWLIST = frozenset({"HK", "JP", "SG", "US"})
+EXPORT_NETWORK_ALLOWLIST = frozenset({"residential", "mobile"})
+
+# Owner-approved hard limits, enforced in config and export code.
+OWNER_MAX_EXPORT_LATENCY_MS = 1500
+OWNER_MAX_RESIDENTIAL_PER_COUNTRY = 8
+OWNER_MAX_MOBILE_PER_COUNTRY = 4
+OWNER_RELAY_COPIES_PER_EXIT = 2
 
 COUNTRY_ZH = {
     "JP": "日本", "KR": "韩国", "US": "美国", "CA": "加拿大", "RU": "俄罗斯",
@@ -376,11 +399,31 @@ class Config:
     max_datacenter_per_country: int
     vpngate_extra_mirrors: tuple[str, ...] = DEFAULT_VPNGATE_EXTRA_MIRRORS
     check_retries: int = 0
-    edge_per_node: int = 3
+    edge_per_node: int = OWNER_RELAY_COPIES_PER_EXIT
     fast_latency_ms: int = 1500
     edge_probe_timeout: float = 3.5
     probe_edges: bool = True
     merge_mirror: bool = True
+    allowed_countries: tuple[str, ...] = ("HK", "JP", "SG", "US")
+    allowed_network_types: tuple[str, ...] = ("residential", "mobile")
+    max_mobile_per_country: int = OWNER_MAX_MOBILE_PER_COUNTRY
+    max_export_latency_ms: int = OWNER_MAX_EXPORT_LATENCY_MS
+
+    def __post_init__(self) -> None:
+        if self.edge_per_node != OWNER_RELAY_COPIES_PER_EXIT:
+            raise ConfigError("每个出口必须恰好配置两条不同反代域名")
+        if not 1 <= self.max_residential_per_country <= OWNER_MAX_RESIDENTIAL_PER_COUNTRY:
+            raise ConfigError("每地区住宅节点上限必须在1到8之间")
+        if not 1 <= self.max_mobile_per_country <= OWNER_MAX_MOBILE_PER_COUNTRY:
+            raise ConfigError("每地区移动节点上限必须在1到4之间")
+        if not 1 <= self.max_export_latency_ms <= OWNER_MAX_EXPORT_LATENCY_MS:
+            raise ConfigError("MAX_EXPORT_LATENCY_MS必须在1到1500之间，不能关闭或放宽硬限制")
+        allowed_countries = {str(code).strip().upper() for code in self.allowed_countries}
+        if not allowed_countries or not allowed_countries.issubset(EXPORT_COUNTRY_ALLOWLIST):
+            raise ConfigError("国家白名单为空或包含非HK/JP/SG/US地区（ALLOWED_COUNTRIES）")
+        allowed_types = {str(kind).strip().lower() for kind in self.allowed_network_types}
+        if "residential" not in allowed_types or not allowed_types.issubset(EXPORT_NETWORK_ALLOWLIST):
+            raise ConfigError("ALLOWED_NETWORK_TYPES必须包含residential，且只能允许residential/mobile")
 
     @classmethod
     def load(cls) -> "Config":
@@ -409,6 +452,24 @@ class Config:
         if not 0.0 <= min_success_ratio <= 1.0:
             raise ConfigError("MIN_SUCCESS_RATIO 必须在 0 到 1 之间")
 
+        allowed_countries = tuple(
+            code.strip().upper()
+            for code in os.environ.get("ALLOWED_COUNTRIES", "HK,JP,SG,US").split(",")
+            if code.strip()
+        )
+        allowed_network_types = tuple(
+            kind.strip().lower()
+            for kind in os.environ.get("ALLOWED_NETWORK_TYPES", "residential,mobile").split(",")
+            if kind.strip()
+        )
+        if not allowed_countries or not set(allowed_countries).issubset(EXPORT_COUNTRY_ALLOWLIST):
+            raise ConfigError("ALLOWED_COUNTRIES 必须至少包含一个允许地区，且只能是 HK,JP,SG,US")
+        if (
+            "residential" not in allowed_network_types
+            or not set(allowed_network_types).issubset(EXPORT_NETWORK_ALLOWLIST)
+        ):
+            raise ConfigError("ALLOWED_NETWORK_TYPES 必须包含 residential，且只能使用 residential,mobile")
+
         return cls(
             vpngate_api=os.environ.get("VPNGATE_API", DEFAULT_VPNGATE_API),
             vpngate_mirror=os.environ.get("VPNGATE_MIRROR", DEFAULT_VPNGATE_MIRROR),
@@ -424,15 +485,19 @@ class Config:
             optimal_api=os.environ.get("OPTIMAL_API", DEFAULT_OPTIMAL_API),
             nodes_url=derive_nodes_url(),
             min_success_ratio=min_success_ratio,
-            max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 50),
+            max_residential_per_country=_env_int("MAX_RESIDENTIAL_PER_COUNTRY", 8, minimum=1),
             max_datacenter_per_country=_env_int("MAX_DATACENTER_PER_COUNTRY", 30),
             vpngate_extra_mirrors=extra_mirrors,
             check_retries=_env_int("CHECK_RETRIES", 0, minimum=0),
-            edge_per_node=_env_int("EDGE_PER_NODE", 3, minimum=1),
+            edge_per_node=_env_int("EDGE_PER_NODE", OWNER_RELAY_COPIES_PER_EXIT, minimum=1),
             fast_latency_ms=_env_int("FAST_LATENCY_MS", 1500, minimum=0),
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
             probe_edges=_env_bool("PROBE_EDGES", True),
             merge_mirror=_env_bool("MERGE_MIRROR", True),
+            allowed_countries=allowed_countries,
+            allowed_network_types=allowed_network_types,
+            max_mobile_per_country=_env_int("MAX_MOBILE_PER_COUNTRY", OWNER_MAX_MOBILE_PER_COUNTRY, minimum=1),
+            max_export_latency_ms=_env_int("MAX_EXPORT_LATENCY_MS", OWNER_MAX_EXPORT_LATENCY_MS, minimum=1),
         )
 
 
@@ -763,19 +828,39 @@ def _normalize_optional_bool(value: Any) -> bool | None:
     return None
 
 
-def classify_network(org: str | None, is_datacenter: Any) -> str:
-    # Worker 的明确布尔标记优先；兼容部分 Worker 返回字符串/数字的情况。
+def classify_network(
+    org: str | None,
+    is_datacenter: Any,
+    is_mobile: Any = None,
+    asn_type: Any = None,
+    company_type: Any = None,
+) -> str:
+    """仅凭正向ISP/固定宽带证据认定住宅；非hosting本身不等于住宅。"""
     datacenter_flag = _normalize_optional_bool(is_datacenter)
-    if datacenter_flag is True:
-        return "datacenter"
-    if datacenter_flag is False:
-        return "residential"
+    mobile_flag = _normalize_optional_bool(is_mobile)
+    asn_kind = str(asn_type or "").strip().lower()
+    company_kind = str(company_type or "").strip().lower()
     upper = (org or "").upper()
-    if upper:
-        if any(keyword in upper for keyword in DATA_CENTER_ORG_KEYWORDS):
-            return "datacenter"
-        if any(keyword in upper for keyword in RESIDENTIAL_ORG_KEYWORDS):
-            return "residential"
+
+    if datacenter_flag is True or "hosting" in {asn_kind, company_kind}:
+        return "datacenter"
+    if mobile_flag is True:
+        return "mobile"
+    # Carrier/ASN names identify an operator, not necessarily a mobile access IP.
+    # Without an explicit per-IP mobile flag, keep the result unknown for review.
+
+    # company.type describes the specific IP range and takes precedence over ASN-wide type.
+    effective_type = company_kind if company_kind not in {"", "unknown"} else asn_kind
+    if effective_type not in {"", "unknown", "isp"}:
+        return "unknown"
+
+    # is_hosting=false only means "not identified as hosting"; it is not residential proof.
+    if datacenter_flag is None and not effective_type and upper and any(
+        keyword in upper for keyword in DATA_CENTER_ORG_KEYWORDS
+    ):
+        return "datacenter"
+    if upper and any(keyword in upper for keyword in RESIDENTIAL_ORG_KEYWORDS):
+        return "residential"
     return "unknown"
 
 
@@ -812,6 +897,7 @@ def _check_once(
             "worker_error": False,
             "rate_limited": False,
             "residential": "unknown",
+            "network_type": "unknown",
         }
     )
     url = worker_base + quote(f"{node.host}:{node.port}", safe="")
@@ -833,11 +919,20 @@ def _check_once(
         result["error"] = None if success else (
             payload.get("error") or payload.get("message") or "check failed"
         )
+        lookup_warning = payload.get("lookupWarning")
+        if lookup_warning:
+            result["lookup_warning"] = str(lookup_warning)[:500]
 
         exit_info = payload.get("exit") or {}
         if success and exit_info:
             asn = exit_info.get("asn") or {}
-            org = str(asn.get("org") or asn.get("name") or "")
+            company = exit_info.get("company") or {}
+            asn_org = str(asn.get("org") or asn.get("name") or "").strip()
+            company_name = str(company.get("name") or "").strip()
+            org = company_name or asn_org
+            org_evidence = " ".join(value for value in (company_name, asn_org) if value)
+            asn_type = asn.get("type")
+            company_type = company.get("type")
             result["exit"] = {
                 "ip": exit_info.get("ip"),
                 "country": exit_info.get("country"),
@@ -846,9 +941,22 @@ def _check_once(
                 "continent": exit_info.get("continent"),
                 "asn": asn.get("asn"),
                 "org": org,
+                "asn_org": asn_org or None,
+                "company_name": company_name or None,
+                "asn_type": asn_type,
+                "company_type": company_type,
                 "is_datacenter": exit_info.get("is_datacenter"),
+                "is_mobile": exit_info.get("is_mobile"),
             }
-            result["residential"] = classify_network(org, exit_info.get("is_datacenter"))
+            network_type = classify_network(
+                org_evidence or org,
+                exit_info.get("is_datacenter"),
+                exit_info.get("is_mobile"),
+                asn_type=asn_type,
+                company_type=company_type,
+            )
+            result["network_type"] = network_type
+            result["residential"] = network_type
         elif success:
             result["residential"] = "unknown"
         return result
@@ -883,6 +991,7 @@ def check_one(
                 "worker_error": True,
                 "rate_limited": True,
                 "residential": "unknown",
+                "network_type": "unknown",
                 "attempts": 0,
             }
         )
@@ -962,6 +1071,7 @@ def check_all(
                 "error": "整体检测超时，未完成",
                 "worker_error": False,
                 "residential": "unknown",
+                "network_type": "unknown",
                 "attempts": 0,
             }
         )
@@ -970,6 +1080,16 @@ def check_all(
 
     if stop_event.is_set():
         log("CLOUDFLARE WORKER", "检测到 HTTP 429 限流，已自动熔断剩余检测以保护免费额度")
+
+    # Completion order is nondeterministic under concurrency. Restore the input
+    # priority order so equal-latency results cannot reorder subscription output.
+    node_order = {(node.host, node.port): index for index, node in enumerate(nodes)}
+    results.sort(
+        key=lambda item: node_order.get(
+            (str(item.get("host") or ""), int(item.get("port") or 0)),
+            len(node_order),
+        )
+    )
     return results, timed_out
 
 
@@ -1031,10 +1151,14 @@ def probe_one_edge(endpoint: str, timeout: float) -> tuple[str, int, bool, int |
                 sock.sendall(req)
                 raw = _recv_http_sample(sock)
 
-        first_line = raw.splitlines()[0].lower() if raw else ""
+        first_line = raw.splitlines()[0].strip() if raw else ""
         lower = raw.lower()
-        is_cf = ("colo=" in lower) or (
-            "200 ok" in first_line and ("cf-ray:" in lower or "server: cloudflare" in lower)
+        status_match = re.match(r"^HTTP/\d(?:\.\d)?\s+(\d{3})\b", first_line, re.I)
+        is_cf = bool(
+            status_match
+            and status_match.group(1) == "200"
+            and "colo=" in lower
+            and ("cf-ray:" in lower or "server: cloudflare" in lower)
         )
         if not is_cf:
             return endpoint, port, False, None
@@ -1120,12 +1244,15 @@ def resolve_edge_hosts(cfg: Config, session: requests.Session) -> tuple[list[str
         "EDGE POOL",
         f"入口地址池: 静态/配置 {len(cfg.edge_hosts)} 个, API {len(api_endpoints)} 个, 合并 {total_candidates} 个",
     )
-    if cfg.probe_edges and not _is_loopback_url(cfg.worker_base):
-        probed = probe_edge_hosts(combined, cfg.edge_probe_timeout)
-        if probed:
-            return probed, total_candidates
-        log("EDGE POOL", "探活全部失败，回退使用原始合并列表")
-    return combined, total_candidates
+    if _is_loopback_url(cfg.worker_base):
+        log("EDGE POOL", "本地回环 Worker 测试模式，跳过公网反代探活")
+        return combined, total_candidates
+    if not cfg.probe_edges:
+        raise ConfigError("生产环境必须启用 PROBE_EDGES=1；拒绝使用未经探活的反代入口")
+    probed = probe_edge_hosts(combined, cfg.edge_probe_timeout)
+    if not probed:
+        raise ConfigError("全部优选反代探活失败，拒绝回退到未经验证的入口；保留上一版订阅")
+    return probed, total_candidates
 
 
 def get_combined_edge_hosts(cfg: Config, session: requests.Session) -> list[str]:
@@ -1170,6 +1297,33 @@ def summarize_failure_reasons(results: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
+def summarize_lookup_warnings(results: list[dict[str, Any]]) -> dict[str, int]:
+    """Group non-fatal exit-intelligence warnings without hiding confirmed proxy connectivity."""
+    counts: dict[str, int] = {}
+    for result in results:
+        warning = str(result.get("lookup_warning") or "").strip()
+        if not warning:
+            continue
+        lowered = warning.lower()
+        if "429" in lowered or "rate limit" in lowered or "额度" in warning:
+            reason = "IPLocate 429/quota"
+        elif "未配置" in warning or "not configured" in lowered:
+            reason = "IPLocate API key missing"
+        elif "timeout" in lowered or "超时" in warning:
+            reason = "IPLocate timeout"
+        elif "http " in lowered:
+            match = re.search(r"HTTP\s+(\d{3})", warning, re.I)
+            reason = f"IPLocate HTTP {match.group(1)}" if match else "IPLocate HTTP error"
+        elif "网络错误" in warning or "network error" in lowered:
+            reason = "IPLocate network error"
+        elif "无效" in warning or "invalid" in lowered:
+            reason = "IPLocate invalid response"
+        else:
+            reason = "IPLocate other warning"
+        counts[reason] = counts.get(reason, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 def build_outputs(
     results: list[dict[str, Any]],
     raw_count: int,
@@ -1200,22 +1354,39 @@ def build_outputs(
             exit_name = str(exit_info.get("country") or "").strip()
             node["country"] = exit_name or COUNTRY_ZH.get(exit_code) or exit_code
 
+        network_type = node.get("network_type") or node.get("residential") or "unknown"
+        node["network_type"] = network_type
+        node["residential"] = network_type
+
         code = (str(node.get("country_code") or "").strip().upper() or "??")
         name = node.get("country") or COUNTRY_ZH.get(code) or code
         group = countries.setdefault(
-            code, {"code": code, "name": name, "count": 0, "residential": 0, "datacenter": 0, "unknown": 0, "nodes": []}
+            code,
+            {
+                "code": code, "name": name, "count": 0,
+                "residential": 0, "mobile": 0, "datacenter": 0, "unknown": 0,
+                "nodes": [],
+            },
         )
         if group["name"] == code and name:
             group["name"] = name
         group["nodes"].append(node)
 
+    network_order = {"residential": 0, "mobile": 1, "datacenter": 2, "unknown": 3}
     for group in countries.values():
         group["count"] = len(group["nodes"])
-        group["residential"] = sum(1 for n in group["nodes"] if n.get("residential") == "residential")
-        group["datacenter"] = sum(1 for n in group["nodes"] if n.get("residential") == "datacenter")
-        group["unknown"] = group["count"] - group["residential"] - group["datacenter"]
+        group["residential"] = sum(1 for n in group["nodes"] if n.get("network_type") == "residential")
+        group["mobile"] = sum(1 for n in group["nodes"] if n.get("network_type") == "mobile")
+        group["datacenter"] = sum(1 for n in group["nodes"] if n.get("network_type") == "datacenter")
+        group["unknown"] = (
+            group["count"] - group["residential"] - group["mobile"] - group["datacenter"]
+        )
         group["nodes"].sort(
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0)
+            key=lambda n: (
+                network_order.get(n.get("network_type") or "unknown", 3),
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+            )
         )
 
     stats = {
@@ -1227,12 +1398,15 @@ def build_outputs(
         "failed": len(results) - len(available),
         "failure_reasons": summarize_failure_reasons(results),
         "worker_errors": sum(1 for r in results if r.get("worker_error")),
+        "lookup_warning_count": sum(1 for r in results if r.get("lookup_warning")),
+        "lookup_warning_reasons": summarize_lookup_warnings(results),
         "worker_requests": worker_requests,
         "timed_out": timed_out,
         "countries": len(countries),
-        "residential_est": sum(1 for n in available if n.get("residential") == "residential"),
-        "datacenter_est": sum(1 for n in available if n.get("residential") == "datacenter"),
-        "unknown_est": sum(1 for n in available if n.get("residential") == "unknown"),
+        "residential_est": sum(1 for n in available if (n.get("network_type") or n.get("residential")) == "residential"),
+        "mobile_est": sum(1 for n in available if (n.get("network_type") or n.get("residential")) == "mobile"),
+        "datacenter_est": sum(1 for n in available if (n.get("network_type") or n.get("residential")) == "datacenter"),
+        "unknown_est": sum(1 for n in available if (n.get("network_type") or n.get("residential") or "unknown") == "unknown"),
         "edge_total": edge_total,
         "edge_alive": edge_alive,
     }
@@ -1248,75 +1422,120 @@ def build_outputs(
 
 
 def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -> str:
-    """生成订阅清单；住宅与低延迟出口分配多条不同主机的活跃优选入口互为备份。"""
+    """仅导出指定国家的住宅/移动出口；每个出口必须配置两条独立反代线路。"""
     if not edge_hosts:
         raise ConfigError("优选入口池为空，无法生成 nodes.txt")
+
+    unique_edge_hosts: list[str] = []
+    seen_edge_hostnames: set[str] = set()
+    for entry in edge_hosts:
+        host, _ = split_host_port(entry, 443)
+        host_key = host.lower()
+        if host_key not in seen_edge_hostnames:
+            seen_edge_hostnames.add(host_key)
+            unique_edge_hosts.append(entry)
+
+    if cfg.edge_per_node != OWNER_RELAY_COPIES_PER_EXIT:
+        raise ConfigError("每个出口必须恰好配置两条不同反代域名")
+    if not 1 <= cfg.max_residential_per_country <= OWNER_MAX_RESIDENTIAL_PER_COUNTRY:
+        raise ConfigError("每地区住宅节点上限必须在1到8之间")
+    if not 1 <= cfg.max_mobile_per_country <= OWNER_MAX_MOBILE_PER_COUNTRY:
+        raise ConfigError("每地区移动节点上限必须在1到4之间")
+    if not 1 <= cfg.max_export_latency_ms <= OWNER_MAX_EXPORT_LATENCY_MS:
+        raise ConfigError("导出延迟硬上限必须在1到1500ms之间")
+    copies = OWNER_RELAY_COPIES_PER_EXIT
+    if len(unique_edge_hosts) < copies:
+        raise ConfigError(
+            f"每个节点需要 {copies} 条不同反代域名，但当前仅有 {len(unique_edge_hosts)} 条活跃域名"
+        )
+
+    allowed_countries = {str(code).strip().upper() for code in cfg.allowed_countries}
+    allowed_types = {str(kind).strip().lower() for kind in cfg.allowed_network_types}
+    if not allowed_countries or not allowed_countries.issubset(EXPORT_COUNTRY_ALLOWLIST):
+        raise ConfigError("导出国家白名单为空或包含非 HK/JP/SG/US 地区，拒绝生成订阅")
+    if "residential" not in allowed_types or not allowed_types.issubset(EXPORT_NETWORK_ALLOWLIST):
+        raise ConfigError("导出网络类型必须包含 residential，且只能允许 residential/mobile")
+    limits = {
+        "residential": cfg.max_residential_per_country,
+        "mobile": cfg.max_mobile_per_country,
+    }
+    type_order = {"residential": 0, "mobile": 1, "datacenter": 2, "unknown": 3}
+    type_labels = {
+        "residential": "住宅",
+        "mobile": "移动",
+        "datacenter": "机房",
+        "unknown": "未知",
+    }
     lines: list[str] = []
     seen_links: set[str] = set()
-    index = 0
+    relay_index = 0
+
     ordered = sorted(
         data["countries"].items(),
         key=lambda kv: (-int(kv[1].get("count") or 0), str(kv[1].get("code") or kv[0])),
     )
     for code, group in ordered:
-        name = COUNTRY_ZH.get(code) or group.get("name") or code
+        country_code = str(group.get("code") or code).strip().upper()
+        if allowed_countries and country_code not in allowed_countries:
+            continue
+        name = COUNTRY_ZH.get(country_code) or group.get("name") or country_code
+
+        by_type: dict[str, list[dict[str, Any]]] = {"residential": [], "mobile": []}
         nodes = sorted(
             group["nodes"],
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0),
+            key=lambda n: (
+                type_order.get(n.get("network_type") or n.get("residential") or "unknown", 3),
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+                n.get("host") or "",
+            ),
         )
-        residential = [n for n in nodes if n.get("residential") == "residential"]
-        others = [n for n in nodes if n.get("residential") != "residential"]
-        res_picked = (
-            residential
-            if cfg.max_residential_per_country == 0
-            else residential[: cfg.max_residential_per_country]
-        )
-        other_picked = (
-            others
-            if cfg.max_datacenter_per_country == 0
-            else others[: cfg.max_datacenter_per_country]
-        )
-        chosen = res_picked + other_picked
-        counters = {"residential": 0, "datacenter": 0, "unknown": 0}
-        for node in chosen:
+        for node in nodes:
+            # 即使旧数据按 VPN Gate 源国家分组，也必须有 Worker 实测出口国家才能进入订阅。
+            exit_info = node.get("exit") or {}
+            exit_code = str(exit_info.get("country_code") or "").strip().upper()
+            if not re.fullmatch(r"[A-Z]{2}", exit_code) or exit_code != country_code:
+                continue
+            kind = node.get("network_type") or node.get("residential") or "unknown"
+            if kind not in allowed_types or kind not in by_type:
+                continue
+            try:
+                latency = float(node.get("latency_ms"))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(latency) or latency < 0:
+                continue
+            if latency > min(cfg.max_export_latency_ms, OWNER_MAX_EXPORT_LATENCY_MS):
+                continue
+            by_type[kind].append(node)
+
+        chosen: list[tuple[str, dict[str, Any]]] = []
+        for kind in ("residential", "mobile"):
+            if kind not in allowed_types:
+                continue
+            cap = limits[kind]
+            picked = by_type[kind] if cap == 0 else by_type[kind][:cap]
+            chosen.extend((kind, node) for node in picked)
+
+        counters = {"residential": 0, "mobile": 0}
+        for kind, node in chosen:
             link = f"sstp://vpn:vpn@{node['host']}:{node['port']}"
             if link in seen_links:
                 continue
             seen_links.add(link)
-            kind_key = node.get("residential") if node.get("residential") in counters else "unknown"
-            counters[kind_key] += 1
-            kind = {"residential": "住宅", "datacenter": "机房", "unknown": "未知"}[kind_key]
+            counters[kind] += 1
+            remark_base = sanitize_remark(f"{name}-{type_labels[kind]}-{counters[kind]:02d}")
 
-            latency = node.get("latency_ms")
-            is_fast = latency is not None and latency <= cfg.fast_latency_ms
-            copies = cfg.edge_per_node if (kind_key == "residential" or is_fast) else 1
-            copies = max(1, min(copies, len(edge_hosts)))
-
-            # 优先为同一节点挑选不同优选域名，避免 443/8443 重复绑定到同一个域名上
-            used_hosts: set[str] = set()
             picked_entries: list[str] = []
-            scanned = 0
-            while len(picked_entries) < copies and scanned < len(edge_hosts):
-                candidate = edge_hosts[index % len(edge_hosts)]
-                index += 1
-                scanned += 1
-                cand_host, _ = split_host_port(candidate, 443)
-                if cand_host not in used_hosts:
-                    used_hosts.add(cand_host)
-                    picked_entries.append(candidate)
-
-            fallback_scanned = 0
-            while len(picked_entries) < copies and fallback_scanned < len(edge_hosts):
-                candidate = edge_hosts[index % len(edge_hosts)]
-                index += 1
-                fallback_scanned += 1
-                if candidate not in picked_entries:
-                    picked_entries.append(candidate)
+            for _ in range(copies):
+                picked_entries.append(unique_edge_hosts[relay_index % len(unique_edge_hosts)])
+                relay_index += 1
 
             for line_idx, entry in enumerate(picked_entries, start=1):
                 suffix = f"-线{line_idx}" if len(picked_entries) > 1 else ""
-                remark = sanitize_remark(f"{name}-{kind}-{counters[kind_key]:02d}{suffix}")
-                lines.append(f"{entry}#{remark}${link}")
+                remark = sanitize_remark(f"{remark_base}{suffix}")
+                lines.append("{}#{}$".format(entry, remark) + link)
+
     return "\n".join(lines) + ("\n" if lines else "")
 
 
@@ -1338,6 +1557,8 @@ def write_outputs(
     nodes_path = os.path.join(cfg.public_dir, "nodes.txt")
 
     nodes_text = build_nodes_text(data, edge_hosts, cfg)
+    if not nodes_text.strip():
+        raise ConfigError("国家/网络类型/延迟筛选后没有合格节点，拒绝覆盖上一版订阅")
     data["stats"]["exported_nodes"] = len([line for line in nodes_text.splitlines() if line.strip()])
 
     atomic_write_text(data_path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
@@ -1375,7 +1596,7 @@ def write_step_summary(data: dict[str, Any], nodes_count: int, cfg: Config) -> N
         f"| 失败 | {stats['failed']}（Worker 异常 {stats['worker_errors']}）|\n",
         f"| Worker 请求消耗 | {worker_reqs}（占免费日额 {quota_pct:.2f}%）|\n",
         f"| 国家/地区 | {stats['countries']} |\n",
-        f"| 住宅 / 机房 / 未知 | {stats['residential_est']} / {stats['datacenter_est']} / {stats['unknown_est']} |\n",
+        f"| 住宅 / 移动 / 机房 / 未知 | {stats['residential_est']} / {stats['mobile_est']} / {stats['datacenter_est']} / {stats['unknown_est']} |\n",
         f"| 活跃优选入口 | {stats.get('edge_alive', 0)} / {stats.get('edge_total', 0)} |\n",
         f"| 订阅输出行数 | {nodes_count} |\n",
         f"| 用时 | {data['duration_s']}s |\n",
@@ -1383,9 +1604,9 @@ def write_step_summary(data: dict[str, Any], nodes_count: int, cfg: Config) -> N
     ]
     top = sorted(data["countries"].values(), key=lambda g: -g["count"])[:5]
     if top:
-        rows.append("\n**节点最多的 5 个国家/地区**\n\n| 国家/地区 | 数量 | 住宅 |\n| :--- | ---: | ---: |\n")
+        rows.append("\n**节点最多的 5 个国家/地区**\n\n| 国家/地区 | 数量 | 住宅 | 移动 |\n| :--- | ---: | ---: | ---: |\n")
         for group in top:
-            rows.append(f"| {group['name']}（{group['code']}）| {group['count']} | {group['residential']} |\n")
+            rows.append(f"| {group['name']}（{group['code']}）| {group['count']} | {group['residential']} | {group['mobile']} |\n")
     rows.append(f"\n订阅地址：`{cfg.nodes_url}`\n")
     with open(summary_path, "a", encoding="utf-8") as handle:
         handle.write("".join(rows))
@@ -1411,6 +1632,422 @@ def enforce_min_success_ratio(success_count: int, checked_count: int, minimum: f
             "本次不发布（保留上一次产物）；确认无误可调低 MIN_SUCCESS_RATIO",
         )
     return ratio
+
+
+
+def _diagnostic_latency(value: Any) -> float | None:
+    try:
+        latency = float(value)
+    except (TypeError, ValueError):
+        return None
+    return latency if math.isfinite(latency) and latency >= 0 else None
+
+
+def _diagnostic_ip_count(rows: list[dict[str, Any]]) -> int:
+    return len({str(row.get("exit_ip") or "").strip() for row in rows if row.get("exit_ip")})
+
+
+def build_exit_diagnostics(
+    results: list[dict[str, Any]],
+    thresholds_ms: tuple[int, ...] = (1500, 2000, 2500),
+) -> dict[str, Any]:
+    """Create a read-only exit/latency/provider report; never relax export policy."""
+    target_countries = ("HK", "JP", "SG", "US")
+    network_types = ("residential", "mobile", "datacenter", "unknown")
+    successful = [result for result in results if result.get("success")]
+    rows: list[dict[str, Any]] = []
+    missing_exit_metadata = 0
+    missing_country_metadata = 0
+    all_exit_countries: dict[str, int] = {}
+
+    for result in successful:
+        exit_info = result.get("exit")
+        if not isinstance(exit_info, dict) or not exit_info:
+            missing_exit_metadata += 1
+            continue
+        country_code = str(exit_info.get("country_code") or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", country_code):
+            missing_country_metadata += 1
+            continue
+        all_exit_countries[country_code] = all_exit_countries.get(country_code, 0) + 1
+        if country_code not in target_countries:
+            continue
+
+        network_type = str(
+            result.get("network_type") or result.get("residential") or "unknown"
+        ).strip().lower()
+        if network_type not in network_types:
+            network_type = "unknown"
+
+        rows.append(
+            {
+                "country_code": country_code,
+                "network_type": network_type,
+                "latency_ms": _diagnostic_latency(result.get("latency_ms")),
+                "exit_ip": str(exit_info.get("ip") or "").strip() or None,
+                "company_name": str(exit_info.get("company_name") or "").strip() or None,
+                "asn_org": str(exit_info.get("asn_org") or "").strip() or None,
+                "company_type": exit_info.get("company_type"),
+                "asn_type": exit_info.get("asn_type"),
+                "is_mobile": exit_info.get("is_mobile"),
+                "is_datacenter": exit_info.get("is_datacenter"),
+            }
+        )
+
+    country_summary: dict[str, Any] = {}
+    for country_code in target_countries:
+        country_rows = [row for row in rows if row["country_code"] == country_code]
+        valid_latencies = [
+            row["latency_ms"] for row in country_rows if row["latency_ms"] is not None
+        ]
+        country_summary[country_code] = {
+            "success_nodes": len(country_rows),
+            "unique_exit_ips": _diagnostic_ip_count(country_rows),
+            "valid_latency_nodes": len(valid_latencies),
+            "min_latency_ms": min(valid_latencies) if valid_latencies else None,
+            "network_types": {
+                kind: sum(1 for row in country_rows if row["network_type"] == kind)
+                for kind in network_types
+            },
+        }
+
+    threshold_counts: dict[str, Any] = {}
+    for threshold in thresholds_ms:
+        per_country: dict[str, Any] = {}
+        for country_code in target_countries:
+            country_rows = [
+                row for row in rows
+                if row["country_code"] == country_code
+                and row["latency_ms"] is not None
+                and row["latency_ms"] <= threshold
+            ]
+            per_country[country_code] = {
+                "all": {
+                    "nodes": len(country_rows),
+                    "unique_exit_ips": _diagnostic_ip_count(country_rows),
+                },
+                **{
+                    kind: {
+                        "nodes": sum(1 for row in country_rows if row["network_type"] == kind),
+                        "unique_exit_ips": _diagnostic_ip_count(
+                            [row for row in country_rows if row["network_type"] == kind]
+                        ),
+                    }
+                    for kind in network_types
+                },
+            }
+        threshold_counts[str(threshold)] = per_country
+
+    grouped: dict[tuple[str, ...], dict[str, Any]] = {}
+    review_flags: list[dict[str, Any]] = []
+    for row in rows:
+        company_name = row["company_name"] or ""
+        asn_org = row["asn_org"] or ""
+        company_type = str(row["company_type"] or "unknown")
+        asn_type = str(row["asn_type"] or "unknown")
+        mobile_flag = str(row["is_mobile"]) if row["is_mobile"] is not None else "unknown"
+        datacenter_flag = (
+            str(row["is_datacenter"]) if row["is_datacenter"] is not None else "unknown"
+        )
+        key = (
+            row["country_code"], company_name, asn_org, company_type, asn_type,
+            row["network_type"], mobile_flag, datacenter_flag,
+        )
+        group = grouped.setdefault(
+            key,
+            {
+                "country_code": row["country_code"],
+                "company_name": company_name or None,
+                "asn_org": asn_org or None,
+                "company_type": company_type,
+                "asn_type": asn_type,
+                "network_type": row["network_type"],
+                "is_mobile": mobile_flag,
+                "is_datacenter": datacenter_flag,
+                "nodes": 0,
+                "exit_ips": set(),
+                "latencies": [],
+            },
+        )
+        group["nodes"] += 1
+        if row["exit_ip"]:
+            group["exit_ips"].add(row["exit_ip"])
+        if row["latency_ms"] is not None:
+            group["latencies"].append(row["latency_ms"])
+
+        provider_text = f"{company_name} {asn_org}".upper()
+        mobile_signal = any(keyword in provider_text for keyword in MOBILE_ORG_KEYWORDS)
+        fixed_broadband_signal = any(
+            keyword in provider_text for keyword in RESIDENTIAL_ORG_KEYWORDS
+        )
+        if (
+            row["network_type"] != "mobile"
+            and _normalize_optional_bool(row["is_mobile"]) is None
+            and mobile_signal
+        ):
+            review_flags.append(
+                {
+                    "country_code": row["country_code"],
+                    "flag": "mobile_keyword_not_reflected_in_classification",
+                    "company_name": row["company_name"],
+                    "asn_org": row["asn_org"],
+                    "network_type": row["network_type"],
+                    "latency_ms": row["latency_ms"],
+                }
+            )
+        if row["network_type"] == "unknown" and fixed_broadband_signal:
+            review_flags.append(
+                {
+                    "country_code": row["country_code"],
+                    "flag": "fixed_broadband_keyword_but_classified_unknown",
+                    "company_name": row["company_name"],
+                    "asn_org": row["asn_org"],
+                    "network_type": row["network_type"],
+                    "latency_ms": row["latency_ms"],
+                }
+            )
+
+    organizations = []
+    for group in grouped.values():
+        latencies = group.pop("latencies")
+        exit_ips = group.pop("exit_ips")
+        group["unique_exit_ips"] = len(exit_ips)
+        group["min_latency_ms"] = min(latencies) if latencies else None
+        group["max_latency_ms"] = max(latencies) if latencies else None
+        group["within_thresholds"] = {
+            str(threshold): sum(1 for latency in latencies if latency <= threshold)
+            for threshold in thresholds_ms
+        }
+        organizations.append(group)
+    organizations.sort(
+        key=lambda item: (
+            item["country_code"], -item["nodes"],
+            item["company_name"] or "", item["asn_org"] or "",
+        )
+    )
+
+    return {
+        "schema_version": 1,
+        "mode": "diagnostic_only",
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "thresholds_ms": list(thresholds_ms),
+        "export_policy": {
+            "hard_max_latency_ms": OWNER_MAX_EXPORT_LATENCY_MS,
+            "latency_relaxation": "NOT_AUTHORIZED",
+            "diagnostic_thresholds_do_not_change_export_eligibility": True,
+        },
+        "publication": "NOT_RUN",
+        "worker_deployment": "NOT_TOUCHED",
+        "pages_deployment": "NOT_RUN",
+        "overall": {
+            "checked_nodes": len(results),
+            "successful_nodes": len(successful),
+            "successful_nodes_missing_exit_metadata": missing_exit_metadata,
+            "successful_nodes_missing_country_metadata": missing_country_metadata,
+            "target_country_success_nodes": len(rows),
+            "target_country_unique_exit_ips": _diagnostic_ip_count(rows),
+            "all_exit_countries": dict(sorted(all_exit_countries.items())),
+        },
+        "target_country_summary": country_summary,
+        "threshold_counts": threshold_counts,
+        "organizations": organizations,
+        "review_flags": review_flags,
+    }
+
+
+def build_ip_api_targets(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build a minimal, deduplicated list of public target-country exit IPs for one diagnostic lookup."""
+    target_countries = {"HK", "JP", "SG", "US"}
+    targets: dict[str, dict[str, Any]] = {}
+
+    for result in results:
+        if not result.get("success"):
+            continue
+        exit_info = result.get("exit")
+        if not isinstance(exit_info, dict):
+            continue
+
+        country_code = str(exit_info.get("country_code") or "").strip().upper()
+        if country_code not in target_countries:
+            continue
+
+        query = str(exit_info.get("ip") or "").strip()
+        try:
+            address = ipaddress.ip_address(query)
+        except ValueError:
+            continue
+        if not address.is_global:
+            continue
+
+        latency = _diagnostic_latency(result.get("latency_ms"))
+        network_type = str(
+            result.get("network_type") or result.get("residential") or "unknown"
+        ).strip().lower()
+        if network_type not in {"residential", "mobile", "datacenter", "unknown"}:
+            network_type = "unknown"
+
+        candidate = {
+            "query": query,
+            "iplocate_country_code": country_code,
+            "iplocate_network_type": network_type,
+            "iplocate_is_mobile": exit_info.get("is_mobile"),
+            "iplocate_is_datacenter": exit_info.get("is_datacenter"),
+            "iplocate_company_name": str(exit_info.get("company_name") or "").strip() or None,
+            "iplocate_asn_org": str(exit_info.get("asn_org") or "").strip() or None,
+            "sample_latency_ms": latency,
+        }
+        existing = targets.get(query)
+        if existing is None:
+            targets[query] = candidate
+            continue
+
+        if latency is not None and (
+            existing["sample_latency_ms"] is None
+            or latency < existing["sample_latency_ms"]
+        ):
+            existing["sample_latency_ms"] = latency
+        if existing["iplocate_country_code"] != country_code:
+            existing["country_code_conflict"] = True
+        if existing["iplocate_network_type"] != network_type:
+            existing["network_type_conflict"] = True
+
+    return sorted(
+        targets.values(),
+        key=lambda item: (
+            ipaddress.ip_address(item["query"]).version,
+            ipaddress.ip_address(item["query"]).packed,
+        ),
+    )
+
+
+def write_ip_api_targets(results: list[dict[str, Any]], output_dir: str) -> tuple[str, int]:
+    """Write IP-API lookup context; only the query IPs are sent to the third party."""
+    targets = build_ip_api_targets(results)
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, "ip-api-targets.json")
+    document = {
+        "schema_version": 1,
+        "mode": "diagnostic_only",
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "target_count": len(targets),
+        "targets": targets,
+    }
+    atomic_write_text(
+        path,
+        json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
+    return path, len(targets)
+
+
+def render_exit_diagnostics_markdown(diagnostics: dict[str, Any]) -> str:
+    def cell(value: Any) -> str:
+        return str(value if value is not None else "—").replace("|", "\\|").replace("\n", " ")
+
+    lines = [
+        "# GATE-R2 live exit diagnostics",
+        "",
+        f"- Generated: {diagnostics['generated_at']}",
+        "- Mode: diagnostic-only; no subscription export or publication",
+        "- Cloudflare Worker deployment: not touched",
+        "- GitHub Pages deployment: not run",
+        "- Formal export latency hard ceiling: 1,500 ms (unchanged)",
+        "- 2,000 ms and 2,500 ms figures are diagnostic counts only, not export approval",
+        "",
+        "## Overall",
+        "",
+        f"- Checked nodes: {diagnostics['overall']['checked_nodes']}",
+        f"- Successful nodes: {diagnostics['overall']['successful_nodes']}",
+        f"- Successful nodes missing exit metadata: {diagnostics['overall']['successful_nodes_missing_exit_metadata']}",
+        f"- Successful nodes missing country metadata: {diagnostics['overall']['successful_nodes_missing_country_metadata']}",
+        f"- Target-country successful node records: {diagnostics['overall']['target_country_success_nodes']}",
+        f"- Target-country unique exit IPs: {diagnostics['overall']['target_country_unique_exit_ips']}",
+        f"- Exit countries: {cell(diagnostics['overall']['all_exit_countries'])}",
+        "",
+        "## Target countries and network classifications",
+        "",
+        "| Country | Successful nodes | Unique exit IPs | Residential | Mobile | Datacenter | Unknown | Fastest latency |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for country_code, summary in diagnostics["target_country_summary"].items():
+        counts = summary["network_types"]
+        lines.append(
+            f"| {country_code} | {summary['success_nodes']} | {summary['unique_exit_ips']} "
+            f"| {counts['residential']} | {counts['mobile']} | {counts['datacenter']} "
+            f"| {counts['unknown']} | {cell(summary['min_latency_ms'])} ms |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Latency thresholds — diagnostic only",
+            "",
+            "| Threshold | Country | All nodes (unique IPs) | Residential | Mobile | Datacenter | Unknown |",
+            "| ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for threshold, countries in diagnostics["threshold_counts"].items():
+        for country_code, counts in countries.items():
+            def count_cell(value: dict[str, int]) -> str:
+                return f"{value['nodes']} ({value['unique_exit_ips']})"
+
+            lines.append(
+                f"| ≤{threshold} ms | {country_code} | {count_cell(counts['all'])} "
+                f"| {count_cell(counts['residential'])} | {count_cell(counts['mobile'])} "
+                f"| {count_cell(counts['datacenter'])} | {count_cell(counts['unknown'])} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## Provider / ASN evidence",
+            "",
+            "| Country | Current type | Company name | ASN organization | company.type | asn.type | is_mobile | is_datacenter | Nodes | Unique IPs | Min latency |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: |",
+        ]
+    )
+    for item in diagnostics["organizations"]:
+        lines.append(
+            f"| {item['country_code']} | {cell(item['network_type'])} "
+            f"| {cell(item['company_name'])} | {cell(item['asn_org'])} "
+            f"| {cell(item['company_type'])} | {cell(item['asn_type'])} "
+            f"| {cell(item['is_mobile'])} | {cell(item['is_datacenter'])} "
+            f"| {item['nodes']} | {item['unique_exit_ips']} "
+            f"| {cell(item['min_latency_ms'])} ms |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Classification review flags",
+            "",
+            "| Country | Flag | Company name | ASN organization | Current type | Latency |",
+            "| :--- | :--- | :--- | :--- | :--- | ---: |",
+        ]
+    )
+    for item in diagnostics["review_flags"]:
+        lines.append(
+            f"| {item['country_code']} | {cell(item['flag'])} "
+            f"| {cell(item['company_name'])} | {cell(item['asn_org'])} "
+            f"| {cell(item['network_type'])} | {cell(item['latency_ms'])} ms |"
+        )
+    if not diagnostics["review_flags"]:
+        lines.append("| — | No keyword-based review flags | — | — | — | — |")
+
+    return "\n".join(lines) + "\n"
+
+
+def write_exit_diagnostics(
+    diagnostics: dict[str, Any], output_dir: str
+) -> tuple[str, str]:
+    os.makedirs(output_dir, exist_ok=True)
+    json_path = os.path.join(output_dir, "exit-diagnostics.json")
+    markdown_path = os.path.join(output_dir, "exit-diagnostics.md")
+    atomic_write_text(
+        json_path,
+        json.dumps(diagnostics, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
+    atomic_write_text(markdown_path, render_exit_diagnostics_markdown(diagnostics))
+    return json_path, markdown_path
 
 
 def main() -> None:
@@ -1475,6 +2112,60 @@ def main() -> None:
     failure_reasons = summarize_failure_reasons(results)
     if failure_reasons:
         log("FAILURE REASONS", "；".join(f"{reason}: {count}" for reason, count in failure_reasons.items()))
+    lookup_warning_reasons = summarize_lookup_warnings(results)
+    if lookup_warning_reasons:
+        log("IPLOCATE WARNINGS", "；".join(
+            f"{reason}: {count}" for reason, count in lookup_warning_reasons.items()
+        ))
+
+    if _env_bool("DIAGNOSTIC_ONLY", False):
+        diagnostics = build_exit_diagnostics(results)
+        diagnostics["run"] = {
+            "raw_nodes": raw_count,
+            "sstp_nodes": sstp_count,
+            "failed_nodes": len(failed),
+            "success_ratio": round(ratio, 4),
+            "worker_errors": len(worker_errors),
+            "worker_requests": worker_requests,
+            "timed_out": timed_out,
+            "failure_reasons": failure_reasons,
+            "lookup_warning_reasons": lookup_warning_reasons,
+            "duration_s": round(elapsed, 1),
+        }
+        output_dir = os.environ.get("DIAGNOSTIC_DIR", "diagnostics").strip() or "diagnostics"
+        json_path, markdown_path = write_exit_diagnostics(diagnostics, output_dir)
+        ip_api_targets_path, ip_api_target_count = write_ip_api_targets(results, output_dir)
+        log(
+            "DIAGNOSTIC",
+            f"目标地区成功节点 {diagnostics['overall']['target_country_success_nodes']}, "
+            f"唯一出口 IP {diagnostics['overall']['target_country_unique_exit_ips']}",
+        )
+        log(
+            "DIAGNOSTIC",
+            f"IP-API 单次批量核验目标 {ip_api_target_count} 个唯一公网出口 IP "
+            f"（仅写入临时诊断产物）",
+        )
+        log("DIAGNOSTIC", f"IP-API 目标清单已生成: {_display_path(ip_api_targets_path)}")
+        log("DIAGNOSTIC", f"报告已生成: {_display_path(json_path)}")
+        log("DIAGNOSTIC", f"报告已生成: {_display_path(markdown_path)}")
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            summary_lines = [
+                "## GATE-R2 diagnostic-only scan",
+                "",
+                f"- Checked: {len(results)}; successful: {len(success)}; failed: {len(failed)}",
+                f"- Target-country successful nodes: {diagnostics['overall']['target_country_success_nodes']}",
+                f"- Target-country unique exit IPs: {diagnostics['overall']['target_country_unique_exit_ips']}",
+                "- Diagnostic thresholds: 1,500 / 2,000 / 2,500 ms",
+                "- Formal export hard ceiling: 1,500 ms (unchanged)",
+                "- Subscription export: NOT RUN",
+                "- Pages deployment: NOT RUN",
+                "- Worker deployment: NOT TOUCHED",
+                "",
+            ]
+            with open(summary_path, "a", encoding="utf-8") as handle:
+                handle.write("\n".join(summary_lines))
+        return
 
     if unique_nodes and not success and len(worker_errors) == len(unique_nodes):
         die("CLOUDFLARE WORKER", "检测 Worker 全部请求异常，本次不发布（保留上一次产物）")

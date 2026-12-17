@@ -1,0 +1,169 @@
+name: GATE-R2 IP-API One-Shot Cross-check (No Publish)
+
+# The Owner-approved one-shot run completed on 2026-12-17.
+# No automatic push trigger remains. A future run requires a separate Owner approval
+# and an explicit workflow_dispatch confirmation.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_one_shot:
+        description: "Explicitly confirm a separately approved new diagnostic scan"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-r2-ip-api-crosscheck
+  cancel-in-progress: false
+
+jobs:
+  crosscheck:
+    if: ${{ inputs.confirm_one_shot == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout candidate branch
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate existing Worker secret
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+        run: |
+          if [ -z "${DOMAIN}" ]; then
+            echo "::error::Missing existing Actions secret DOMAIN"
+            exit 1
+          fi
+          echo "Existing Worker host secret is present; value is not printed."
+
+      - name: Run fresh diagnostic-only scan
+        env:
+          CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
+          CHECK_CONCURRENCY: "4"
+          CHECK_TIMEOUT: "25"
+          CHECK_DEADLINE: "1200"
+          MAX_CHECK_NODES: "0"
+          CHECK_RETRIES: "0"
+          EDGE_PER_NODE: "2"
+          PROBE_EDGES: "1"
+          ALLOWED_COUNTRIES: "HK,JP,SG,US"
+          ALLOWED_NETWORK_TYPES: "residential,mobile"
+          MAX_RESIDENTIAL_PER_COUNTRY: "8"
+          MAX_MOBILE_PER_COUNTRY: "4"
+          MAX_EXPORT_LATENCY_MS: "1500"
+          MIN_SUCCESS_RATIO: "0.10"
+          DIAGNOSTIC_ONLY: "1"
+          DIAGNOSTIC_DIR: "diagnostics"
+        run: python vpngate.py
+
+      - name: Validate single-batch public-IP target list
+        run: |
+          python - <<'PY'
+          import ipaddress
+          import json
+          from pathlib import Path
+
+          path = Path("diagnostics/ip-api-targets.json")
+          if not path.is_file():
+              raise SystemExit("FAIL: IP-API target file is missing")
+          document = json.loads(path.read_text(encoding="utf-8"))
+          targets = document.get("targets")
+          if document.get("mode") != "diagnostic_only" or not isinstance(targets, list):
+              raise SystemExit("FAIL: target document is not diagnostic-only")
+          ips = []
+          for item in targets:
+              query = str(item.get("query") or "").strip()
+              try:
+                  address = ipaddress.ip_address(query)
+              except ValueError as exc:
+                  raise SystemExit("FAIL: target list contains an invalid IP") from exc
+              if not address.is_global:
+                  raise SystemExit("FAIL: target list contains a non-public IP")
+              if query in ips:
+                  raise SystemExit("FAIL: target list contains duplicate IPs")
+              ips.append(query)
+          if not ips:
+              raise SystemExit("FAIL: no public target-country exit IPs")
+          if len(ips) > 100:
+              raise SystemExit("FAIL: more than 100 targets; one free batch is not allowed to exceed 100")
+          print(f"PASS: {len(ips)} unique public IPs; within one-batch limit; IP values suppressed.")
+          PY
+
+      - name: Send exactly one IP-API batch request
+        run: python scripts/ip_api_crosscheck.py
+
+      - name: Verify diagnostic-only isolation and report
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          diagnostic = json.loads(
+              Path("diagnostics/exit-diagnostics.json").read_text(encoding="utf-8")
+          )
+          crosscheck = json.loads(
+              Path("diagnostics/ip-api-crosscheck.json").read_text(encoding="utf-8")
+          )
+          if diagnostic.get("mode") != "diagnostic_only":
+              raise SystemExit("FAIL: live scan was not diagnostic-only")
+          if diagnostic.get("export_policy", {}).get("hard_max_latency_ms") != 1500:
+              raise SystemExit("FAIL: formal 1500ms hard ceiling changed")
+          if diagnostic.get("export_policy", {}).get("latency_relaxation") != "NOT_AUTHORIZED":
+              raise SystemExit("FAIL: latency relaxation was enabled")
+          if diagnostic.get("publication") != "NOT_RUN":
+              raise SystemExit("FAIL: publication was not disabled")
+          if diagnostic.get("worker_deployment") != "NOT_TOUCHED":
+              raise SystemExit("FAIL: Worker deployment was not disabled")
+          if diagnostic.get("pages_deployment") != "NOT_RUN":
+              raise SystemExit("FAIL: Pages deployment was not disabled")
+          if crosscheck.get("mode") != "diagnostic_only":
+              raise SystemExit("FAIL: cross-check was not diagnostic-only")
+          if crosscheck.get("request", {}).get("requests_sent") != 1:
+              raise SystemExit("FAIL: expected exactly one IP-API request")
+          if crosscheck.get("policy", {}).get("automatic_reclassification") != "NOT_AUTHORIZED":
+              raise SystemExit("FAIL: automatic reclassification is not disabled")
+          if crosscheck.get("policy", {}).get("export_latency_hard_ceiling_ms") != 1500:
+              raise SystemExit("FAIL: cross-check report does not preserve 1500ms ceiling")
+          subprocess.run(["git", "diff", "--exit-code", "--", "public"], check=True)
+          print("PASS: one batch only; diagnostic-only; 1500ms policy unchanged; no publication/deployment.")
+          print(json.dumps(crosscheck.get("counts", {}), ensure_ascii=False, indent=2))
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+              handle.write("## IP-API one-shot cross-check\\n\\n")
+              handle.write(f"- Queried public exit IPs: {crosscheck['request']['target_ip_count']}\\n")
+              handle.write("- IP-API requests: exactly one batch\\n")
+              handle.write("- Transport: HTTP (not encrypted); no credentials or SSTP URLs sent\\n")
+              handle.write("- Free endpoint use: non-commercial testing only\\n")
+              handle.write("- Residential status: not inferred from mobile=false and hosting=false\\n")
+              handle.write("- 1,500 ms export ceiling: unchanged\\n")
+              handle.write("- Subscription publication / Pages deployment: NOT RUN\\n")
+              handle.write("- Cloudflare Worker deployment: NOT TOUCHED\\n")
+          PY
+
+      - name: Upload diagnostic evidence (no deployment)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-r2-ip-api-crosscheck
+          path: |
+            diagnostics/exit-diagnostics.json
+            diagnostics/exit-diagnostics.md
+            diagnostics/ip-api-targets.json
+            diagnostics/ip-api-raw.json
+            diagnostics/ip-api-crosscheck.json
+            diagnostics/ip-api-crosscheck.md
+            diagnostics/ip-api-crosscheck-error.json
+          retention-days: 7
+          if-no-files-found: warn

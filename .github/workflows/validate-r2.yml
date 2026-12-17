@@ -1,0 +1,118 @@
+name: GATE-R2 Live Validation (No Publish)
+
+on:
+  pull_request:
+    branches: [main]
+    # Deliberately gated: create this marker only after the production Worker is redeployed.
+    paths:
+      - ".github/worker-live-validation.trigger"
+  workflow_dispatch:
+    inputs:
+      worker_redeployed:
+        description: "Confirm the corrected Cloudflare Worker is deployed and ready for live validation"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-r2-live-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.number == 2 && github.event.pull_request.head.sha == '11ab444030e7ad15e1e9ea5e4ccb0112d1b9730f') || (github.event_name == 'workflow_dispatch' && inputs.worker_redeployed) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate Worker secret
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+        run: |
+          if [ -z "${DOMAIN}" ]; then
+            echo "::error::Missing Actions secret DOMAIN"
+            exit 1
+          fi
+
+      - name: Run live diagnostic scan (no export or publish)
+        env:
+          CHECK_WORKER: "https://${{ secrets.DOMAIN }}/check?sstp=vpn:vpn@"
+          CHECK_CONCURRENCY: "4"
+          CHECK_TIMEOUT: "25"
+          CHECK_DEADLINE: "1200"
+          MAX_CHECK_NODES: "0"
+          CHECK_RETRIES: "0"
+          EDGE_PER_NODE: "2"
+          PROBE_EDGES: "1"
+          ALLOWED_COUNTRIES: "HK,JP,SG,US"
+          ALLOWED_NETWORK_TYPES: "residential,mobile"
+          MAX_RESIDENTIAL_PER_COUNTRY: "8"
+          MAX_MOBILE_PER_COUNTRY: "4"
+          MAX_EXPORT_LATENCY_MS: "1500"
+          MIN_SUCCESS_RATIO: "0.10"
+          DIAGNOSTIC_ONLY: "1"
+          DIAGNOSTIC_DIR: "diagnostics"
+        run: python vpngate.py
+
+      - name: Verify diagnostic report and production isolation
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          report_path = Path("diagnostics/exit-diagnostics.json")
+          markdown_path = Path("diagnostics/exit-diagnostics.md")
+          if not report_path.is_file() or not markdown_path.is_file():
+              raise SystemExit("FAIL: diagnostic report is missing")
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          if report.get("mode") != "diagnostic_only":
+              raise SystemExit("FAIL: run was not marked diagnostic_only")
+          if report.get("thresholds_ms") != [1500, 2000, 2500]:
+              raise SystemExit("FAIL: diagnostic latency thresholds do not match")
+          if report.get("export_policy", {}).get("hard_max_latency_ms") != 1500:
+              raise SystemExit("FAIL: formal 1500ms export hard ceiling changed")
+          if report.get("export_policy", {}).get("latency_relaxation") != "NOT_AUTHORIZED":
+              raise SystemExit("FAIL: diagnostic run must not relax export policy")
+          if report.get("publication") != "NOT_RUN":
+              raise SystemExit("FAIL: publication was not disabled")
+          if report.get("worker_deployment") != "NOT_TOUCHED":
+              raise SystemExit("FAIL: Worker deployment was not disabled")
+          if report.get("pages_deployment") != "NOT_RUN":
+              raise SystemExit("FAIL: Pages deployment was not disabled")
+          subprocess.run(["git", "diff", "--exit-code", "--", "public"], check=True)
+          print("PASS: diagnostic report present; 1500ms policy unchanged; public/ untouched")
+          print(json.dumps(report["overall"], ensure_ascii=False, indent=2))
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("## Diagnostic report verification\n\n")
+              f.write("- Diagnostic-only mode: PASS\n")
+              f.write("- 1,500 ms export hard ceiling: unchanged\n")
+              f.write("- 2,000 / 2,500 ms: diagnostic-only counts\n")
+              f.write("- public/: unchanged\n")
+              f.write("- Pages deployment: NOT RUN\n")
+              f.write("- Worker deployment: NOT TOUCHED\n")
+          PY
+
+      - name: Upload diagnostic artifacts (no deployment)
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-r2-exit-diagnostics
+          path: |
+            diagnostics/exit-diagnostics.json
+            diagnostics/exit-diagnostics.md
+          retention-days: 7
+          if-no-files-found: error
