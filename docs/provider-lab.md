@@ -7,7 +7,7 @@ Add a separate, provider-neutral test pipeline before creating URnetwork, Windsc
 ## Existing production boundary
 
 - .github/workflows/check.yml remains the existing VPN Gate workflow. Its schedule, Cloudflare Worker calls, GitHub Pages publication, and current subscription are not changed by this feature.
-- GATE-R2 remains in its existing Draft PR. This change does not merge it, alter its branch, deploy a Worker, or publish a subscription.
+- GATE-R2 remains in its existing Draft PR. This change does not merge it, alter its branch, deploy a Worker, or publish a subscription. PR #2 currently contains a conflicting 6000 ms value and must be corrected before it can be considered for merge.
 - .github/workflows/provider-lab.yml is a separate manual/PR validation workflow. It has read-only repository permissions and does not use provider secrets.
 
 ## Current test policy
@@ -49,8 +49,9 @@ The fixture records are synthetic and are not real VPN nodes, real IP addresses,
 ## Next stages
 
 1. Finish and verify the offline workflow.
-2. Create provider accounts only after the user is ready.
-3. Review official terms and integration documentation for one provider at a time.
-4. Implement the provider adapter and secret handling without putting credentials in source, logs, or artifacts.
-5. Run a no-publish live test and inspect the actual exit IP, ASN, network type, country, latency, stability, and two relay hostnames.
-6. Obtain explicit approval before any production subscription or Worker change.
+2. Verify the existing EdgeTunnel `/admin/check` runtime before creating provider accounts. The current source expects `request.fetcher.connect`, which must be confirmed in the deployed Worker.
+3. Create provider accounts only after the user is ready.
+4. Review official terms and integration documentation for one provider at a time.
+5. Implement the provider adapter and secret handling without putting credentials in source, logs, or artifacts.
+6. Run a no-publish live test and inspect the actual exit IP, ASN, network type, country, latency, stability, and two relay hostnames.
+7. Obtain explicit approval before any production subscription or Worker change.
