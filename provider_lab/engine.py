@@ -12,7 +12,7 @@ from typing import Iterable
 ALLOWED_COUNTRIES = frozenset({"HK", "JP", "SG", "US"})
 ALLOWED_NETWORK_TYPES = frozenset({"residential", "mobile"})
 KNOWN_NETWORK_TYPES = frozenset({"residential", "mobile", "datacenter", "unknown"})
-DEFAULT_MAX_LATENCY_MS = 6000.0
+DEFAULT_MAX_LATENCY_MS = 1500.0
 MAX_RESIDENTIAL_PER_COUNTRY = 8
 MAX_MOBILE_PER_COUNTRY = 4
 REQUIRED_RELAY_COUNT = 2
@@ -185,9 +185,9 @@ def fixture_candidates() -> list[Candidate]:
         Candidate("fixture", "fixture-jp-mobile-01", "JP", "mobile", 380, relay_pair),
         Candidate("fixture", "fixture-sg-dc-01", "SG", "datacenter", 80, relay_pair),
         Candidate("fixture", "fixture-us-unknown-01", "US", "unknown", 140, relay_pair),
-        Candidate("fixture", "fixture-us-slow-01", "US", "residential", 6001, relay_pair),
+        Candidate("fixture", "fixture-us-slow-01", "US", "residential", 1501, relay_pair),
         Candidate("fixture", "fixture-de-res-01", "DE", "residential", 110, relay_pair),
-        Candidate("fixture", "fixture-jp-res-boundary-01", "JP", "residential", 6000, relay_pair),
+        Candidate("fixture", "fixture-jp-res-boundary-01", "JP", "residential", 1500, relay_pair),
         Candidate(
             "fixture",
             "fixture-hk-one-relay-01",
