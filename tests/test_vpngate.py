@@ -222,13 +222,13 @@ def test_dedupe_and_prioritize():
 def test_classify_prefers_positive_worker_and_provider_evidence():
     assert vpngate.classify_network("GOOGLE LLC", False) == "unknown"
     assert vpngate.classify_network("NTT EAST", True) == "datacenter"
-    assert vpngate.classify_network("NTT DOCOMO", False) == "mobile"
+    assert vpngate.classify_network("NTT DOCOMO", False) == "unknown"
     assert vpngate.classify_network("NTT DOCOMO", False, True) == "mobile"
     assert vpngate.classify_network("NTT DOCOMO", False, False) == "unknown"
-    assert vpngate.classify_network("T-MOBILE", None) == "mobile"
+    assert vpngate.classify_network("T-MOBILE", None) == "unknown"
     assert vpngate.classify_network("KDDI CORPORATION", None) == "unknown"
     assert vpngate.classify_network("SOFTBANK CORP", None) == "unknown"
-    assert vpngate.classify_network("SoftBank Mobile Corp.", None) == "mobile"
+    assert vpngate.classify_network("SoftBank Mobile Corp.", None) == "unknown"
     assert vpngate.classify_network("SoftBank Mobile Corp.", False, False) == "unknown"
     assert vpngate.classify_network("NTT EAST", False, None, "isp", "isp") == "residential"
     assert vpngate.classify_network("NTT EAST", False, None, "isp", "business") == "unknown"
@@ -237,10 +237,16 @@ def test_classify_prefers_positive_worker_and_provider_evidence():
     assert vpngate.classify_network("", None) == "unknown"
 
 
-def test_classify_falls_back_to_org_keywords():
+def test_classify_falls_back_to_org_keywords_only_for_fixed_broadband_or_hosting():
     assert vpngate.classify_network("Google LLC", None) == "datacenter"
     assert vpngate.classify_network("NTT EAST", None) == "residential"
-    assert vpngate.classify_network("NTT DOCOMO", None) == "mobile"
+    assert vpngate.classify_network("NTT DOCOMO", None) == "unknown"
+    assert vpngate.classify_network(
+        "Sony Network Communications Inc. NTT EAST", False, None, "isp", "isp"
+    ) == "residential"
+    assert vpngate.classify_network(
+        "Open Computer Network NTT DOCOMO BUSINESS", False, None, "isp", "isp"
+    ) == "unknown"
     assert vpngate.classify_network(None, None) == "unknown"
 
 
